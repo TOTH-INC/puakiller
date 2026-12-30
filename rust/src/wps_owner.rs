@@ -124,9 +124,11 @@ impl Owner {
                 debug(&format!(
                     "session={id} | selecting linked non-elevated token"
                 ))?;
-                token = Handle(
-                    token_value::<TOKEN_LINKED_TOKEN>(token.0, TokenLinkedToken)?.LinkedToken,
-                );
+                let linked = token_value::<TOKEN_LINKED_TOKEN>(token.0, TokenLinkedToken)
+                    .map_err(|e| io::Error::new(e.kind(), format!(
+                        "session={id} | stage=TokenLinkedToken | no non-elevated owner token available | {e} | for full uninstall use Installed apps as the profile owner"
+                    )))?;
+                token = Handle(linked.LinkedToken);
             }
             let sid = token_sid(token.0)?;
             let elevated =

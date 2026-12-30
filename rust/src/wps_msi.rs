@@ -84,7 +84,7 @@ pub(crate) fn reviewed(
                 }
                 verify_marker(&dir, m)?;
                 drop(reg);
-                let result = remove_machine(&m.product_code, name, &m.publisher)?;
+                let result = remove_machine(&m.product_code, name, &m.publisher, || Ok(()))?;
                 if !matches!(machine.open_subkey_with_flags(&key,KEY_READ|view),Err(e) if e.kind()==io::ErrorKind::NotFound)
                     || !matches!(std::fs::symlink_metadata(dir.join(&m.filename)),Err(e) if e.kind()==io::ErrorKind::NotFound)
                 {
@@ -136,16 +136,32 @@ fn installed(name: &str, publisher: &str, fields: [Option<&str>; 3]) -> bool {
     fields == [Some("5"), Some(name), Some(publisher)]
 }
 
-pub(crate) fn remove(code: &str, name: &str, publisher: &str) -> io::Result<String> {
+pub(crate) fn remove(
+    code: &str,
+    name: &str,
+    publisher: &str,
+    log: &mut Run,
+    roots: &[PathBuf],
+) -> io::Result<String> {
     if !session::system()? || !product_code(code) || !crate::wps::is_wps(name, publisher) {
         return Err(io::Error::other(
             "Expected SYSTEM and a valid WPS MSI identity",
         ));
     }
-    remove_machine(code, name, publisher)
+    remove_machine(code, name, publisher, || {
+        for root in roots {
+            crate::wps_process::close(log, &root.join(r"Kingsoft\WPS Office"))?;
+        }
+        Ok(())
+    })
 }
 
-fn remove_machine(code: &str, name: &str, publisher: &str) -> io::Result<String> {
+fn remove_machine(
+    code: &str,
+    name: &str,
+    publisher: &str,
+    before_remove: impl FnOnce() -> io::Result<()>,
+) -> io::Result<String> {
     if !session::system()? || !product_code(code) {
         return Err(io::Error::other("Invalid machine MSI request"));
     }
@@ -164,6 +180,7 @@ fn remove_machine(code: &str, name: &str, publisher: &str) -> io::Result<String>
     ) {
         return Err(io::Error::other("machine MSI identity mismatch"));
     }
+    before_remove()?;
     let previous = unsafe { MsiSetInternalUI(INSTALLUILEVEL_NONE, None) };
     if previous == INSTALLUILEVEL_NOCHANGE {
         return Err(io::Error::other("Cannot disable MSI UI"));

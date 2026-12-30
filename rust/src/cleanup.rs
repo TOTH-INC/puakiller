@@ -70,6 +70,45 @@ struct Action<'a> {
     leftover: bool,
 }
 
+// One close pass per verified suite, including when a full owner uninstall
+// was unavailable. A failed close must not block other profiles or products.
+fn prepare_editors(
+    jobs: &mut Vec<Action<'_>>,
+    totals: &mut [Totals],
+    mut close: impl FnMut(&Path) -> io::Result<()>,
+) -> Vec<String> {
+    let mut suites = std::collections::BTreeMap::new();
+    jobs.retain(|job| {
+        if !job.editor {
+            return true;
+        }
+        let suite = crate::wps_process::suite(job.path);
+        let (result, deferred) = suites.entry(suite).or_insert_with(|| {
+            (
+                suite
+                    .ok_or_else(|| invalid("Unexpected WPS editor layout"))
+                    .and_then(&mut close),
+                0usize,
+            )
+        });
+        if result.is_ok() {
+            return true;
+        }
+        totals[job.owner].skipped += 1;
+        *deferred += 1;
+        false
+    });
+    suites
+        .into_iter()
+        .filter_map(|(suite, (result, deferred))| {
+            let error = result.err()?;
+            Some(format!(
+                "SKIPPED | WPS DEFERRED | editors_deferred={deferred} | suite={suite:?} | {error}"
+            ))
+        })
+        .collect()
+}
+
 pub struct Run {
     totals: Totals,
     scan: scan::Stats,
@@ -211,6 +250,16 @@ impl Run {
                 });
             }
         }
+        for message in prepare_editors(&mut jobs, &mut totals, |suite| {
+            if !session::system()? || !index.is_some_and(|i| i.wps_inventory()) {
+                return Err(invalid(
+                    "Verified WPS cleanup requires SYSTEM and WPS policy",
+                ));
+            }
+            crate::wps_process::close(self, suite)
+        }) {
+            self.note(&message)?;
+        }
         let limit = workers.clamp(1, 2);
         for batch in jobs.chunks(limit) {
             for job in batch {
@@ -237,7 +286,10 @@ impl Run {
                             .insert(job.product_id.to_owned());
                         self.note(&format!("REMOVED | {description} | retries={retries}"))?;
                     }
-                    Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    Err(e)
+                        if e.kind() == io::ErrorKind::InvalidData
+                            || (job.editor && e.kind() == io::ErrorKind::WouldBlock) =>
+                    {
                         counts.skipped += 1;
                         self.note(&format!("SKIPPED | {description} | {e}"))?;
                     }
@@ -499,7 +551,9 @@ fn verify_and_mark(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
         if !session::system()? {
             return Err(invalid("WPS editor removal requires LocalSystem"));
         }
-        crate::wps::editors_closed()?;
+        let suite = crate::wps_process::suite(src)
+            .ok_or_else(|| invalid("Unexpected WPS editor layout"))?;
+        crate::wps_process::ensure_closed(suite)?;
         crate::wps_profile::pin_ancestors(src)?
     } else {
         Vec::new()
@@ -604,6 +658,61 @@ fn mark_exact(src: &Path, expected: &str, link: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wps_closes_once_per_suite_and_keeps_other_jobs_if_one_close_fails() {
+        let action = |owner, editor, path| Action {
+            owner,
+            product_id: "wps-office",
+            path,
+            hash: "",
+            description: String::new(),
+            editor,
+            setup_home: None,
+            options: None,
+            leftover: editor,
+        };
+        let first = Path::new(r"C:\Users\A\Apps\WPS Office");
+        let second = Path::new(r"C:\Users\B\Apps\WPS Office");
+        let mut paths = Vec::new();
+        for version in ["12.1.0.29681", "12.1.0.30319"] {
+            for name in crate::wps::EDITORS {
+                paths.push(first.join(version).join("office6").join(name));
+            }
+        }
+        let other = second.join(r"12.1.0.30319\office6\wps.exe");
+        let mut jobs: Vec<_> = paths.iter().map(|p| action(0, true, p.as_path())).collect();
+        jobs.push(action(1, false, Path::new("fixture.exe")));
+        jobs.push(action(1, true, &other));
+        let mut totals = [Totals::default(), Totals::default()];
+        let mut calls = Vec::new();
+        assert!(
+            prepare_editors(&mut jobs, &mut totals, |root| {
+                calls.push(root.to_owned());
+                Ok(())
+            })
+            .is_empty()
+        );
+        assert_eq!(calls, [first, second]);
+        assert_eq!(jobs.len(), 10);
+        let notes = prepare_editors(&mut jobs, &mut totals, |root| {
+            if root == first {
+                Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "WPS still running | pid=11580",
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("WPS DEFERRED | editors_deferred=8"));
+        assert!(notes[0].contains("pid=11580"));
+        assert_eq!((totals[0].skipped, totals[1].skipped), (8, 0));
+        assert_eq!(jobs.len(), 2);
+        assert!(!jobs[0].editor);
+        assert_eq!(jobs[1].path, other);
+    }
 
     #[test]
     fn reviewed_retries_stop_at_four_attempts() {

@@ -2,7 +2,10 @@
 //! the catalog. Verified profile registrations can uninstall as their exact,
 //! non-elevated signed-in owner; machine registrations run only under SYSTEM.
 //! Classic per-profile editors are handled independently in wps_profile.
-use crate::{authenticode, cleanup::Run, hardening, scan, session, wps_access, wps_msi, wps_owner};
+use crate::{
+    authenticode, cleanup::Run, hardening, scan, session, wps_access, wps_msi, wps_owner,
+    wps_process,
+};
 use std::{
     fs::{self, File},
     io,
@@ -12,11 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
-    Foundation::{CloseHandle, ERROR_NO_MORE_FILES},
     Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ},
-    System::{
-        Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId, Threading::CREATE_NO_WINDOW,
-    },
+    System::{RemoteDesktop::ProcessIdToSessionId, Threading::CREATE_NO_WINDOW},
 };
 use winreg::{RegKey, enums::*};
 
@@ -109,43 +109,30 @@ fn quiet_from_registration(
     ))
 }
 
-pub(crate) const EDITORS: [&str; 4] = ["wps.exe", "et.exe", "wpp.exe", "wpspdf.exe"];
-
-pub(crate) fn editors_closed() -> io::Result<()> {
-    // Never force-close editors to remove an installation.
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(io::Error::other)?;
-        let mut item = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut next = Process32FirstW(snapshot, &mut item);
-        let result = loop {
-            if let Err(e) = next {
-                break if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
-                    Ok(())
-                } else {
-                    Err(io::Error::other(e))
-                };
-            }
-            let len = item
-                .szExeFile
-                .iter()
-                .position(|&n| n == 0)
-                .unwrap_or(item.szExeFile.len());
-            let name = String::from_utf16_lossy(&item.szExeFile[..len]);
-            if EDITORS.iter().any(|n| name.eq_ignore_ascii_case(n)) {
-                break Err(io::Error::other(format!(
-                    "WPS editor open, preserving unsaved work | process={name:?} | pid={}",
-                    item.th32ProcessID
-                )));
-            }
-            next = Process32NextW(snapshot, &mut item);
-        };
-        let _ = CloseHandle(snapshot);
-        result
-    }
+// When the owner is unavailable, attempt() never runs. Report whether
+// the remaining registration has the expected layout without launching it
+// or recording arbitrary command arguments from the profile.
+pub(crate) fn retained_registration(home: &std::path::Path, subkey: &str, key: &RegKey) -> String {
+    let release = key
+        .get_value::<String, _>("DisplayVersion")
+        .unwrap_or_default();
+    let msi = key.get_value::<u32, _>("WindowsInstaller").ok() == Some(1);
+    let quiet = key.get_value::<String, _>("QuietUninstallString").ok();
+    let uninstall = key.get_value::<String, _>("UninstallString").ok();
+    let source = quiet_from_registration(
+        &[home.join(r"AppData\Local")],
+        &release,
+        quiet.as_deref(),
+        uninstall.as_deref(),
+    )
+    .ok()
+    .map(|(_, source)| source);
+    format!(
+        "WPS REGISTRATION | retained | key={subkey:?} | DisplayVersion={release:?} | msi={msi} | matching_exe_command={source:?} | full uninstall unconfirmed"
+    )
 }
+
+pub(crate) const EDITORS: [&str; 4] = ["wps.exe", "et.exe", "wpp.exe", "wpspdf.exe"];
 
 pub(crate) fn trusted_signer(file: &File, path: &std::path::Path) -> io::Result<&'static str> {
     for signer in SIGNERS {
@@ -223,6 +210,7 @@ fn run_quiet(
         exe.display(),
         file.metadata()?.len()
     ))?;
+    wps_process::close(log, &suite)?;
     log.pending(&format!(
         "WPS UNINSTALL START | exe={} | version={release} | identity={} | args=/S",
         exe.display(),
@@ -353,14 +341,13 @@ fn attempt(
     {
         return Err(io::Error::other("WPS product and publisher not verified"));
     }
-    editors_closed()?;
     let detail = if key.get_value::<u32, _>("WindowsInstaller").ok() == Some(1) {
         if scope == Scope::Owner {
             return Err(io::Error::other(
                 "Per-user MSI requires Windows Installed apps",
             ));
         }
-        wps_msi::remove(subkey, &name, &publisher)?
+        wps_msi::remove(subkey, &name, &publisher, log, roots)?
     } else {
         if !["Kingsoft Office", "WPS Office"]
             .iter()
@@ -562,7 +549,7 @@ pub(crate) fn uninstall_profile(
     })? {
         Some(owner) => owner,
         None => {
-            log.note(&format!("WPS OWNER | {} | no matching signed-in standard-user token; using verified editor cleanup", home.display()))?;
+            log.note(&format!("WPS OWNER | {} | no matching signed-in standard-user token | verified editor cleanup only | for full uninstall use Installed apps as the profile owner", home.display()))?;
             return Ok(());
         }
     };

@@ -11,7 +11,7 @@ use std::{
 };
 
 const SUITE: &str = r"AppData\Local\Kingsoft\WPS Office";
-const MAX_EDITOR: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_EDITOR: u64 = 128 * 1024 * 1024;
 
 pub(crate) struct VerifiedEditor(PathBuf, String);
 impl VerifiedEditor {
@@ -32,7 +32,7 @@ pub(crate) fn pin_ancestors(path: &Path) -> io::Result<Vec<File>> {
         .collect()
 }
 
-fn verify(mut file: &File, path: &Path, editor: &str) -> io::Result<String> {
+pub(crate) fn verify(mut file: &File, path: &Path, editor: &str) -> io::Result<String> {
     // Read diagnostics from the same pinned file even when trust fails.
     let identity = wps_version::verify(file, editor);
     file.rewind()?;

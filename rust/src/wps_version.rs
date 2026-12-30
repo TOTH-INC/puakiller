@@ -183,11 +183,14 @@ fn check(data: &[u8], editor: &str) -> io::Result<String> {
     // Modern WPS installs reuse the signed wps_host launcher for all four
     // editor filenames. Only those literal paths can reach this policy.
     // Ignore terminator padding, never an embedded NUL followed by text.
-    let product_ok = ["WPS Office", "Kingsoft Office"]
-        .iter()
-        .any(|p| clean(&product).eq_ignore_ascii_case(p));
-    let original_ok = clean(&original).eq_ignore_ascii_case(editor)
-        || clean(&original).eq_ignore_ascii_case("wps_host.exe");
+    let wps_office = clean(&product).eq_ignore_ascii_case("WPS Office");
+    let product_ok = wps_office || clean(&product).eq_ignore_ascii_case("Kingsoft Office");
+    let filename = clean(&original);
+    // Both 12.1.0.29681 and 12.1.0.30319 report the XA host for Writer
+    // alone. Do not extend this identity to unrelated editors or products.
+    let original_ok = filename.eq_ignore_ascii_case(editor)
+        || filename.eq_ignore_ascii_case("wps_host.exe")
+        || (editor == "wps.exe" && wps_office && filename.eq_ignore_ascii_case("wps_host_xa.exe"));
     if !crate::wps::EDITORS.contains(&editor) || !product_ok || !original_ok {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -276,6 +279,27 @@ mod tests {
             ("wps_host.exe", "WPS Office\0other", "wps.exe"),
         ] {
             assert!(check(&fixture(original, product), editor).is_err());
+        }
+    }
+
+    #[test]
+    fn xa_writer_identity_matches_only_the_observed_wps_editor_and_product() {
+        let data = fixture("wps_host_xa.exe\0", "WPS Office\0");
+        let detail = check(&data, "wps.exe").unwrap();
+        assert!(detail.contains(r#"OriginalFilename="wps_host_xa.exe\0""#));
+        check(&fixture("WPS_HOST_XA.EXE", "Wps Office"), "wps.exe").unwrap();
+        for editor in ["et.exe", "wpp.exe", "wpspdf.exe", "other.exe"] {
+            assert!(check(&data, editor).is_err());
+        }
+        for original in [
+            "wps_host_xa.exe\0other",
+            "wps_host_xa2.exe",
+            "wps_host_xa.exe.bak",
+        ] {
+            assert!(check(&fixture(original, "WPS Office"), "wps.exe").is_err());
+        }
+        for product in ["Kingsoft Office", "WPS Office Helper", "WPS Office\0other"] {
+            assert!(check(&fixture("wps_host_xa.exe", product), "wps.exe").is_err());
         }
     }
 

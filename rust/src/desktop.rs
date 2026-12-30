@@ -82,7 +82,14 @@ fn registrations(
                 continue;
             }
             if !report.hits.iter().any(|h| h.label == hit.label) {
-                if office && hive != "HKLM" {
+                if office
+                    && custom_wps
+                    && let Some(home) = &report.home
+                {
+                    report
+                        .notes
+                        .push(crate::wps::retained_registration(home, &subkey, &key));
+                } else if office && hive != "HKLM" {
                     report
                         .notes
                         .push("WPS | registration retained | full uninstall unconfirmed; see WPS OWNER and UNINSTALL diagnostics".into());

@@ -35,6 +35,8 @@ mod wps_msi;
 #[cfg(windows)]
 mod wps_owner;
 #[cfg(windows)]
+mod wps_process;
+#[cfg(windows)]
 mod wps_profile;
 #[cfg(windows)]
 mod wps_version;
