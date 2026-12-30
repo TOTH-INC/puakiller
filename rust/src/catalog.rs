@@ -683,6 +683,10 @@ mod signed_tests {
             "{}",
             debug(crate::Edition::Online, &lib, &msg, approved.len())
         );
+        println!(
+            "web_companion_enabled={}",
+            crate::scan::Index::build(&lib.entries, approved).web_companion_enabled()
+        );
         assert!(msg.contains("Ed25519 verified"));
     }
 }

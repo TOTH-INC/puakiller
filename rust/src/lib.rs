@@ -22,8 +22,12 @@ mod post;
 mod scan;
 #[cfg(windows)]
 mod session;
+#[cfg(any(windows, test))]
+mod uninstall;
 #[cfg(all(windows, feature = "online"))]
 mod update;
+#[cfg(any(windows, test))]
+mod web_companion;
 #[cfg(any(windows, test))]
 mod work;
 #[cfg(windows)]

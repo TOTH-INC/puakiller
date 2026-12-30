@@ -9,4 +9,4 @@ A brainless executable for removing PUAs, made for the brainless masses who inst
 
 [Download for Windows](https://pua.nep.red/) · [Releases](https://github.com/TOTH-INC/puakiller/releases) · [Add a PUA](library/README.md) · [Logs & builds](rust/README.md)
 
-**Run as SYSTEM or administrator.**
+**Run as SYSTEM to scan all local profiles.** For a [per-user Web Companion uninstall](rust/README.md#automatic-web-companion-uninstall), keep the owner signed in or run as that user without elevation.

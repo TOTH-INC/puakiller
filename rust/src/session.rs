@@ -91,7 +91,7 @@ pub(crate) fn require_standard_user() -> io::Result<()> {
     .map_err(io::Error::other)?;
     if id == 0 || system()? {
         return Err(io::Error::other(
-            "Per-user WPS uninstall requires the profile owner's desktop session",
+            "Per-user uninstall requires the profile owner's desktop session",
         ));
     }
     let mut handle = HANDLE::default();
@@ -115,7 +115,7 @@ pub(crate) fn require_standard_user() -> io::Result<()> {
     result.map_err(io::Error::other)?;
     if used != size || elevation.TokenIsElevated != 0 {
         return Err(io::Error::other(
-            "Per-user WPS uninstall requires a non-elevated user",
+            "Per-user uninstall requires a non-elevated user",
         ));
     }
     Ok(())

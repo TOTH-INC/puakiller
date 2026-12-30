@@ -981,7 +981,9 @@ mod tests {
         let text = log_of(&root);
         assert_eq!(text.matches("RESULT |").count(), 1);
         assert!(text.contains("REVIEW ONLY | Web Companion (Lavasoft)"));
-        assert!(text.contains("registration only | requires a separate approved file match | file_candidate_in_scope=false"));
+        assert!(text.contains(
+            "registration only | vendor uninstall unconfirmed | file_candidate_in_scope=false"
+        ));
         assert!(text.contains("Profile-1") && !text.contains("Profile-0"));
         assert!(text.contains("profiles_scanned=13 | files_scanned=10 | bytes_hashed=12580048"));
         assert!(text.contains(&format!(

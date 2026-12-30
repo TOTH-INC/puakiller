@@ -285,6 +285,9 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool)
                 if let Some(hit) = index.installed(&name, &publisher, false)
                     && !report.hits.iter().any(|h| h.product_id == hit.product_id)
                 {
+                    if hit.product_id == crate::web_companion::ID && index.web_companion_enabled() {
+                        report.notes.push("UNINSTALL DEFERRED | Web Companion (Lavasoft) | offline user hive | run when owner is signed in".into());
+                    }
                     report.notes.push(format!(
                         "REGISTRATION | {} | offline NTUSER.DAT | name={} | publisher={} | {}",
                         hit.product_id,
@@ -397,6 +400,9 @@ fn all_profiles(
     // The calling thread participates. Split the budget among active profiles
     // so parallel installer hashing can never multiply it by the profile count.
     for batch in homes.chunks(workers) {
+        for (sid, home) in batch {
+            crate::web_companion::profile(&mut log, index, sid, home)?;
+        }
         if wps {
             for (sid, home) in batch {
                 if let Err(e) = crate::wps::uninstall_profile(&mut log, sid, home, index) {
@@ -539,6 +545,9 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
             machine_roots.push(path);
         }
     }
+    if system && trusted {
+        crate::web_companion::machine(&mut log, &index, &machine_roots)?;
+    }
     append_scan(
         &mut report,
         scan::program_files(&index, &machine_roots, workers),
@@ -573,6 +582,15 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
     if owner && let Err(e) = crate::wps::uninstall_current(&mut log, &base, &index) {
         log.uninstall_result(Err(e))?;
     }
+    let mut roots = vec![base.join("Programs"), base];
+    if let Some(roaming) = known(&FOLDERID_RoamingAppData) {
+        roots.push(roaming);
+    } else {
+        skip(&mut report, "RoamingAppData", "known folder unavailable");
+    }
+    if trusted {
+        crate::web_companion::current(&mut log, &index, &roots[1..])?;
+    }
     registrations(
         &RegKey::predef(HKEY_CURRENT_USER),
         "HKCU",
@@ -581,12 +599,6 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         owner,
         false,
     );
-    let mut roots = vec![base.join("Programs"), base];
-    if let Some(roaming) = known(&FOLDERID_RoamingAppData) {
-        roots.push(roaming);
-    } else {
-        skip(&mut report, "RoamingAppData", "known folder unavailable");
-    }
     scan_locations(
         &index,
         &roots,
@@ -615,13 +627,13 @@ mod tests {
         assert_eq!(
             index.registration_policy(id),
             format!(
-                "approved_hashes={} | machine_msi_rule=false",
+                "approved_hashes={} | machine_msi_rule=false | vendor_exe_rule=true",
                 web.hashes.len()
             )
         );
         assert_eq!(
             Index::build(&rules, vec![]).registration_policy(id),
-            "approved_hashes=0 | machine_msi_rule=false"
+            "approved_hashes=0 | machine_msi_rule=false | vendor_exe_rule=false"
         );
         assert_eq!(index.registration_policy("wps-office"), "see WPS policy");
         assert_eq!(field("Example|Co\r\nLLC"), "Example Co  LLC");

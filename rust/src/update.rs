@@ -126,10 +126,15 @@ mod tests {
     #[test]
     #[ignore = "online test against the production signed feed without scanning any files"]
     fn public_catalog_without_scanning() {
-        let (_, _, status) = crate::catalog::online(super::begin().finish(), |seq, digest| {
-            seq > 0 && digest.len() == 64
-        });
+        let (lib, approved, status) =
+            crate::catalog::online(super::begin().finish(), |seq, digest| {
+                seq > 0 && digest.len() == 64
+            });
         println!("{status}");
+        println!(
+            "web_companion_enabled={}",
+            crate::scan::Index::build(&lib.entries, approved).web_companion_enabled()
+        );
         assert!(status.starts_with("GitHub | live library"));
         assert!(status.contains("Ed25519 verified"));
     }

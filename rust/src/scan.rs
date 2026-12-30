@@ -55,7 +55,15 @@ impl<'a> Index<'a> {
             .policy(id)
             .and_then(|r| r.cleanup.as_ref())
             .is_some_and(|c| c.machine_msi.is_some());
-        format!("approved_hashes={hashes} | machine_msi_rule={msi}")
+        let mut detail = format!("approved_hashes={hashes} | machine_msi_rule={msi}");
+        if id == crate::web_companion::ID {
+            detail.push_str(if self.web_companion_enabled() {
+                " | vendor_exe_rule=true"
+            } else {
+                " | vendor_exe_rule=false"
+            });
+        }
+        detail
     }
     pub(crate) fn build(active: &'a [Rule], reviewed: Vec<Rule>) -> Self {
         let mut names = HashMap::new();
@@ -228,6 +236,19 @@ impl<'a> Index<'a> {
     #[cfg(windows)]
     pub(crate) fn policy(&self, id: &str) -> Option<&'a Rule> {
         self.policies().find(|r| r.id == id)
+    }
+    // As with hardening, an approval for a different version of the rule
+    // cannot enable this operation. Online fallback has no approvals.
+    pub(crate) fn web_companion_enabled(&self) -> bool {
+        self.active.iter().any(|r| {
+            r.id == crate::web_companion::ID
+                && r.label == crate::web_companion::LABEL
+                && r.names.iter().any(|s| s == "Web Companion")
+                && r.folders.iter().any(|s| s == "Lavasoft/Web Companion")
+                && r.markers.iter().any(|s| s == "WebCompanion.exe")
+                && !r.hashes.is_empty()
+                && self.reviewed.contains(r)
+        })
     }
     pub(crate) fn wps_inventory(&self) -> bool {
         self.active
@@ -511,6 +532,7 @@ impl Hit {
                 kind,
                 match rule.id.as_str() {
                     "wps-office" => "see WPS policy",
+                    crate::web_companion::ID => "vendor uninstall unconfirmed",
                     crate::library::INVENTORY_ID => "inventory only",
                     _ if rule.hashes.is_empty() => "detection rule without file hashes",
                     _ => "requires a separate approved file match",
@@ -1663,6 +1685,13 @@ mod tests {
         let web = index.registration("Web Companion").unwrap();
         assert!(
             web.review_context(true)
+                .contains("vendor uninstall unconfirmed")
+        );
+        assert!(
+            index
+                .registration("OneBrowser")
+                .unwrap()
+                .review_context(true)
                 .contains("separate approved file match")
         );
         assert!(web.candidate().is_none());

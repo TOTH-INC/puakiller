@@ -8,7 +8,7 @@ The 14 existing file approvals cover 27 SHA-256 values. The additional 13 values
 
 Sequence 9 includes both hashes from [the Web Companion evidence record](web-companion-evidence.md). One identifies an installer. The other, `d9d0550ae82c…`, is associated with installer code and has no confirmed installed filename. An Installed Apps record alone provides neither an approved file nor a verified uninstall identity. A stale record and an installed copy outside the checked locations can give the same result.
 
-The scanner checks the [application path](https://tria.ge/240126-r5jwmsgab8/behavioral1) under `Lavasoft/Web Companion/Application` and the new rule checks four service paths. Program Files observations are inventory only. Sequence 9 has no reviewed Web Companion machine MSI policy. Use the registration publisher, version, location, MSI identity and any observed file digests to identify the installed build before proposing an uninstall policy. A deleted installer would leave installed components and their registration separate.
+The scanner checks the [application path](https://tria.ge/240126-r5jwmsgab8/behavioral1) under `Lavasoft/Web Companion/Application` and the new rule checks four service paths. Sequence 9 has no reviewed Web Companion machine MSI policy. The 2.1.18 scanner adds a separate [built-in EXE uninstall](../rust/README.md#automatic-web-companion-uninstall) for verified Lavasoft installations. Its operation requires approval of the active Web Companion rule and runs before file inventory. Removing an installer from Downloads alone does not uninstall a program.
 
 ## Proposed hash detections
 

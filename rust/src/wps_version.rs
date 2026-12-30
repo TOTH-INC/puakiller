@@ -8,7 +8,7 @@ use std::{
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Missing or ambiguous WPS version information",
+        "Missing or ambiguous PE version information",
     )
 }
 
@@ -165,10 +165,15 @@ fn identity(data: &[u8]) -> io::Result<(String, String)> {
         (product, original) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "Incomplete WPS identity | ProductName={product:?} | OriginalFilename={original:?}"
+                "Incomplete PE identity | ProductName={product:?} | OriginalFilename={original:?}"
             ),
         )),
     }
+}
+
+pub(crate) fn file_identity(file: &File) -> io::Result<(String, String)> {
+    let (base, data) = resources(file)?;
+    identity(version(&data, base)?)
 }
 
 fn clean(value: &str) -> &str {

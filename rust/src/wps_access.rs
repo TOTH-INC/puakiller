@@ -1,4 +1,4 @@
-//! Check the owner and effective write grants of an already pinned WPS object.
+//! Check the owner and effective write grants of an already pinned vendor object.
 use std::{fs::File, io, mem::offset_of, os::windows::io::AsRawHandle, ptr};
 use windows::{
     Win32::{
@@ -50,7 +50,7 @@ impl Drop for Descriptor {
 
 impl Descriptor {
     fn check(&self) -> io::Result<()> {
-        let invalid = || io::Error::other("Missing or invalid WPS security descriptor");
+        let invalid = || io::Error::other("Missing or invalid vendor security descriptor");
         if self.0.is_invalid() || !unsafe { IsValidSecurityDescriptor(self.0) }.as_bool() {
             return Err(invalid());
         }
@@ -60,7 +60,7 @@ impl Descriptor {
             .map_err(io::Error::other)?;
         if owner.is_invalid() || !unsafe { IsValidSid(owner).as_bool() && privileged(owner) } {
             return Err(io::Error::other(
-                "WPS owner must be SYSTEM or Administrators",
+                "Machine installation owner must be SYSTEM or Administrators",
             ));
         }
 
@@ -90,7 +90,7 @@ impl Descriptor {
             let ace = unsafe { raw.cast::<ACCESS_ALLOWED_ACE>().read_unaligned() };
             let kind = u32::from(ace.Header.AceType);
             if !matches!(kind, ACCESS_ALLOWED_ACE_TYPE | ACCESS_DENIED_ACE_TYPE) {
-                return Err(io::Error::other("Unsupported WPS access control entry"));
+                return Err(io::Error::other("Unsupported vendor access control entry"));
             }
             let len = usize::from(ace.Header.AceSize);
             let start = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
@@ -116,7 +116,7 @@ impl Descriptor {
             }
             if ace.Mask & !READ_EXECUTE != 0 && !unsafe { privileged(sid) } {
                 return Err(io::Error::other(
-                    "WPS grants non-administrative write access",
+                    "Machine installation grants non-administrative write access",
                 ));
             }
         }

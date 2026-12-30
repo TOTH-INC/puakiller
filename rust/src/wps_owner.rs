@@ -1,6 +1,9 @@
 //! Launch a verified vendor uninstaller only as the matching profile owner.
 //! No credentials, scheduled tasks, impersonation, or elevated child tokens.
-use crate::session;
+use crate::{
+    session,
+    uninstall::{Product, Scope},
+};
 use std::{ffi::c_void, io, path::Path, ptr};
 use windows::{
     Win32::{
@@ -147,17 +150,21 @@ impl Owner {
         Ok(None)
     }
 
-    pub(crate) fn spawn(&self, exe: &Path) -> io::Result<Process> {
+    pub(crate) fn spawn(&self, exe: &Path, product: Product) -> io::Result<Process> {
         let name = exe
             .to_str()
-            .ok_or_else(|| io::Error::other("Invalid WPS uninstaller path"))?;
+            .ok_or_else(|| io::Error::other("Invalid vendor uninstaller path"))?;
         if name.contains(['\0', '"']) || !exe.is_absolute() {
-            return Err(io::Error::other("Invalid WPS uninstaller path"));
+            return Err(io::Error::other("Invalid vendor uninstaller path"));
         }
         let mut env = Environment(ptr::null_mut());
         unsafe { CreateEnvironmentBlock(&mut env.0, Some(self.token.0), false) }
             .map_err(io::Error::other)?;
-        let mut command: Vec<u16> = format!("\"{name}\" /S").encode_utf16().chain([0]).collect();
+        let args = product.args(Scope::Owner).join(" ");
+        let mut command: Vec<u16> = format!("\"{name}\" {args}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
         let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,

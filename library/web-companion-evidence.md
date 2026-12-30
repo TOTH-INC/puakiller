@@ -1,6 +1,19 @@
-# Web Companion hash evidence
+# Web Companion evidence
 
 Research checked on 30 December 2026 for [web-companion.json](entries/web-companion.json).
+
+## Installed application evidence
+
+The [2.1.18 uninstall policy](../rust/README.md#automatic-web-companion-uninstall) uses fixed operations for registered installations. These public observations establish candidate layouts and identities. Every candidate still requires validation against the files on the machine.
+
+| Scope | Observed location and arguments |
+|---|---|
+| Per-user | Under Roaming AppData, the `Lavasoft\Web Companion\Application` directory can contain [WebCompanionInstaller.exe](https://www.advanceduninstaller.com/Web-Companion-b22245ee6e93c14fe5df9ebe5f33bf23-application.htm), [WebCompanion-Installer.exe](https://www.advanceduninstaller.com/Web-Companion-513207dcf842b4da8adcc8d3b03729aa-application.htm) or [WCInstaller.exe](https://www.advanceduninstaller.com/Web-Companion-af6e95bfdee3b0b23b388d43d1d5d17c-application.htm). Each example uses `--uninstall --nonadmin`. The built-in policy also checks the same literal path in Local AppData. |
+| Machine | Under Program Files (x86), [older](https://www.advanceduninstaller.com/Web-Companion-59332be92333d29955a591cf7f28e18b-application.htm) and [newer](https://www.advanceduninstaller.com/Web-Companion-3a1fe25e57d44acd19304e4134d2ea00-application.htm) installations use the same subdirectory and `--uninstall`. A [language suffix](https://www.advanceduninstaller.com/Web-Companion-9aa32d821c19d3331fd4f43d2a2df2a2-application.htm) can appear in the registration. The launcher omits that suffix. |
+
+[Installer resource metadata](https://www.freefixer.com/library/file/WcInstaller.exe-282514/) and an [independent sample report](https://any.run/report/2c3af025ba5ebbd5b5138cd86d8a635521dfa3a83c30bca6f478a80ba4b5f1cc/0355a3ee-a928-4a51-8849-b4abd013df26) show the product name `Web Companion Installer` and original filename `Installer.exe`. The [older](https://www.freefixer.com/library/file/WebCompanion.exe-147511/) and [newer](https://www.freefixer.com/library/file/WebCompanion.exe-320715/) main applications identify as `Web Companion` or `WebCompanion` and have the original filename `WebCompanion.exe`.
+
+The exact signer names come from [EchoTrail's installation inventory](https://echotrail.io/insights/package/web-companion/), [WCInstaller.exe](https://threatinfo.net/files/WCInstaller.exe-56fb5465136dde995ba5d569693f4c19), [WebCompanionInstaller.exe](https://threatinfo.net/files/WebCompanionInstaller.exe-4c065bcc384f38412dd5cbf5909d0a54), [FreeFixer](https://www.freefixer.com/library/file/WcInstaller.exe-282514/) and [an older Lavasoft certificate](https://www.herdprotect.com/webcompanion.exe-ed988042dabdea1dabdd54475459f1bc5cfe94ff.aspx). A reported name does not establish local trust. Windows must verify the pinned installer and its certificate chain. Incomplete registrations require the same signer on the main application. EchoTrail also documents the service locations checked after exit.
 
 ## Added sample
 

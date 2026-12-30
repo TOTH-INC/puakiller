@@ -3,21 +3,20 @@
 //! non-elevated signed-in owner; machine registrations run only under SYSTEM.
 //! Classic per-profile editors are handled independently in wps_profile.
 use crate::{
-    authenticode, cleanup::Run, hardening, scan, session, wps_access, wps_msi, wps_owner,
-    wps_process,
+    authenticode,
+    cleanup::Run,
+    hardening, scan, session,
+    uninstall::{Context, Product, Scope},
+    wps_access, wps_msi, wps_owner, wps_process,
 };
 use std::{
     fs::{self, File},
     io,
-    os::windows::{fs::OpenOptionsExt, process::CommandExt},
+    os::windows::fs::OpenOptionsExt,
     path::PathBuf,
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
-use windows::Win32::{
-    Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ},
-    System::{RemoteDesktop::ProcessIdToSessionId, Threading::CREATE_NO_WINDOW},
-};
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 use winreg::{RegKey, enums::*};
 
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -143,27 +142,6 @@ pub(crate) fn trusted_signer(file: &File, path: &std::path::Path) -> io::Result<
     Err(io::Error::other("Unexpected WPS Office signer"))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    Machine,
-    Owner,
-}
-
-enum VendorProcess {
-    Current(std::process::Child),
-    Owner(wps_owner::Process),
-}
-impl VendorProcess {
-    fn try_wait(&mut self) -> io::Result<Option<u32>> {
-        match self {
-            Self::Current(child) => child
-                .try_wait()
-                .map(|s| s.map(|s| s.code().unwrap_or(-1) as u32)),
-            Self::Owner(child) => child.try_wait(),
-        }
-    }
-}
-
 fn run_quiet(
     log: &mut Run,
     roots: &[PathBuf],
@@ -174,17 +152,7 @@ fn run_quiet(
 ) -> io::Result<String> {
     let (suite, exe) = quiet_target(roots, release, quiet)
         .ok_or_else(|| io::Error::other("No matching supported WPS quiet uninstall entry"))?;
-    if scope == Scope::Owner && owner.is_none() {
-        session::require_standard_user()?;
-    } else if scope == Scope::Machine {
-        let mut id = u32::MAX;
-        unsafe { ProcessIdToSessionId(std::process::id(), &mut id) }.map_err(io::Error::other)?;
-        if id != 0 || !session::system()? {
-            return Err(io::Error::other(
-                "Machine EXE removal requires noninteractive SYSTEM",
-            ));
-        }
-    }
+    let context = Context::new(scope, owner)?;
     let utility = exe.parent().unwrap();
     let mut pins = Vec::new();
     for p in utility.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -224,20 +192,7 @@ fn run_quiet(
         )
     ))?;
     let started = Instant::now();
-    let mut child = if let Some(owner) = owner {
-        VendorProcess::Owner(owner.spawn(&exe)?)
-    } else {
-        VendorProcess::Current(
-            Command::new(&exe)
-                .arg("/S")
-                .current_dir(utility)
-                .creation_flags(CREATE_NO_WINDOW.0)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-        )
-    };
+    let mut child = context.spawn(Product::Wps, &exe)?;
     // Windows has already opened the verified image. Let the vendor remove it.
     drop(file);
     drop(pins);

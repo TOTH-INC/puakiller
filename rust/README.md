@@ -2,7 +2,7 @@
 
 No pop-up. You've clicked enough of those.
 
-Library cleanup **permanently deletes** EXEs that match approved hashes. Name matches get logged. SYSTEM also applies the WPS policy below.
+Library cleanup **permanently deletes** EXEs that match approved hashes. WPS Office and Web Companion also have built-in vendor uninstall policies. An Installed apps name alone cannot authorize either operation.
 
 **From v2.1.16, WPS removal force-closes verified editors immediately without a save prompt. Unsaved changes can be lost.** SYSTEM cleanup can affect multiple signed-in users.
 
@@ -10,6 +10,17 @@ Library cleanup **permanently deletes** EXEs that match approved hashes. Name ma
 - `-o` v2.1.1+ checks the signed library each run. Look for `Ed25519 verified` and the sequence number. If the feed is missing, invalid, expired or older than the last accepted version, bundled rules run in **detection only** mode.
 
 Starting with v2.1.4, [Authenticode rules](../library/entries/pdf-prime.json) check the exact EXE filename and the trusted signer's common name. Windows uses cached revocation data. A trust failure is logged as `SKIPPED`. A match logs `REVIEW ONLY` with the publisher and SHA-256. A signature alone never authorizes deletion.
+
+### Automatic Web Companion uninstall
+
+The 2.1.18 builds check Web Companion before collecting findings. Run the new EXE without arguments. The online version needs a verified feed with the active `web-companion` rule approved. Sequence 9 qualifies. Updating a catalog cannot add this code to an older EXE.
+
+- For a per-user installation, run as the non-elevated owner or run as SYSTEM while that owner is signed in. SYSTEM uses the non-elevated token for the exact profile SID. A signed-out owner's hive is read for inventory only.
+- For a machine installation, use SYSTEM in session zero. The product directories and installer must be under administrative control in a known Program Files directory.
+- Both builds recognize the [Lavasoft installer layouts](../library/web-companion-evidence.md#installed-application-evidence). The scanner checks an exact product registration, a fixed directory, the installer's embedded identity and Windows signature. If the publisher or uninstall command is missing, it also requires a matching signed `WebCompanion.exe` in the same folder. A conflicting publisher, unsupported command or MSI entry cannot authorize the EXE operation.
+- The scanner constructs the vendor arguments internally. It passes `--uninstall --nonadmin` for the owner or `--uninstall` for the machine. The vendor may display a prompt. The scanner waits up to 180 seconds for exit, then up to 15 seconds for cleanup.
+
+Look for `UNINSTALLED | Web Companion (Lavasoft)`. This requires exit code zero, disappearance of the original registration across the observed registry views, and absence of the checked application, service and installer executables. The scanner never erases a registration to claim success. `UNINSTALL BLOCKED`, `UNINSTALL DEFERRED` or `UNINSTALL FAILED` explains incomplete cases. A remaining registration can still appear in the subsequent inventory. The `vendor_exe_rule` flag on a Web Companion registration records whether its catalog approval was active.
 
 ### Reading a review result
 
@@ -76,14 +87,14 @@ Debug output is on by default. Launch without arguments for normal cleanup. Both
 From 2.1.17, one `DEBUG` line identifies the running executable and the catalog it actually loaded. For example, an online build using the original sequence 9 prints this line.
 
 ```text
-DEBUG | exe=PUAKILLER-O | version=2.1.17 | entries_version=5c89608e4673 | GitHub | live library | Ed25519 verified | format=v7 | sequence=9 | sha256=1eeb0c002155 | rules=36 | alert_rules=0 | approved=14
+DEBUG | exe=PUAKILLER-O | version=2.1.18 | entries_version=5c89608e4673 | GitHub | live library | Ed25519 verified | format=v7 | sequence=9 | sha256=1eeb0c002155 | rules=36 | alert_rules=0 | approved=14
 ```
 
 - `version` is the EXE build. `entries_version` is the first 12 hex digits of SHA-256 over the loaded rules in the Rust catalog format, including the final newline. Compare this with the start of the corresponding `catalog.json` checksum. It stays the same when identical rules are reissued.
 - `format`, `sequence` and `sha256` identify a verified online feed, its revision and the first 12 hex digits of the signed payload digest. A new feed may change approvals without changing the entries. The short digests are for diagnostics only.
 - Offline runs use the embedded rules and approvals. An online fallback records the reason, the embedded entries version and `approved=0`. Neither case invents a feed sequence. `approved` counts rules eligible for hash-based actions. WPS has a separate policy.
 
-`RESULT` appears for profiles or machine scans with findings, skips, removals or failures. `STATS` includes quiet profiles, EXE candidates, bytes hashed and distinct rule IDs found or affected. `DONE` counts files removed, review items, skips, failures and elapsed milliseconds.
+`RESULT` appears for profiles or machine scans with findings, skips, removals or failures. `STATS` includes quiet profiles, EXE candidates, bytes hashed and distinct rule IDs found or affected. `DONE` counts removed files and confirmed uninstalls together, plus review items, skips, failures and elapsed milliseconds.
 
 Routine missing optional folders, empty WPS searches and per-path unchanged ACL records are omitted. The log still records errors, WPS findings, pending changes and their outcomes. A quiet profile still contributes to `PROFILES` and `STATS`.
 
