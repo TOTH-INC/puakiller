@@ -209,6 +209,12 @@ impl Run {
             for msg in &report.notes {
                 self.note(&format!("{msg} | {}", report.scope))?;
             }
+            let candidates: HashSet<_> = report
+                .hits
+                .iter()
+                .filter(|h| h.candidate().is_some())
+                .map(|h| h.product_id.as_str())
+                .collect();
             for hit in &report.hits {
                 self.products_found.insert(hit.product_id.clone());
                 let Some((path, hash)) = hit.candidate() else {
@@ -217,7 +223,7 @@ impl Run {
                         "REVIEW ONLY | {} | {} | {} | {}",
                         hit.label,
                         hit.kind(),
-                        hit.path().display(),
+                        hit.review_context(candidates.contains(hit.product_id.as_str())),
                         report.scope
                     ))?;
                     continue;

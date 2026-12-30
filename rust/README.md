@@ -11,6 +11,17 @@ Library cleanup **permanently deletes** EXEs that match approved hashes. Name ma
 
 Starting with v2.1.4, [Authenticode rules](../library/entries/pdf-prime.json) check the exact EXE filename and the trusted signer's common name. Windows uses cached revocation data. A trust failure is logged as `SKIPPED`. A match logs `REVIEW ONLY` with the publisher and SHA-256. A signature alone never authorizes deletion.
 
+### Reading a review result
+
+A Windows Installed apps entry can outlive an uninstall. A registration produces a review item even when a separate file for the same product qualifies for removal. Check the same profile for the following log entries.
+
+- `REGISTRATION` gives the matched name and publisher. For live non-WPS records it also shows the reported version, location and MSI code when available. These values are untrusted metadata. The scanner never uses these fields as a generic command or scan root. Protect logs containing account names and paths.
+- `file_candidate_in_scope=false` means the same report had no eligible file for that rule. A machine report and each user profile are separate. A value of `true` means a candidate still needs the final file checks. Look for `REMOVED` to confirm deletion and `UNINSTALLED` for a verified uninstall.
+- `EXE marker` gives the observed file, review reason, size and SHA-256 when available. Extra hashing for diagnostic purposes is limited to 64 MiB per file. A new hash needs independent review before it can qualify for removal.
+- `ACL UNCHANGED` describes a directory that already exists or a missing parent. It has no bearing on the removal result.
+
+For a listed folder ending in `Product` and a marker named `Product/Application/App.exe`, discovery checks both the literal nested path and `Application/App.exe` under that folder. Each path is checked once per rule and folder. The additional AppData path requires exact approval of the entire rule and a matching hash. Other subdirectories remain outside this check.
+
 ### Reviewed cleanup
 
 v2.1.14 reads [v7 registry rules](../library/README.md#registry-checks-in-v2114) and [reviewed cleanup rules](../library/README.md#reviewed-cleanup-in-v2113). A normal launch opens no window. Only SYSTEM scans every local profile. An elevated administrator is a different Windows identity. The per-user WPS vendor uninstall runs only for a non-elevated owner.
@@ -60,7 +71,7 @@ Debug output is on by default. Launch without arguments for normal cleanup. Both
 
 `DEBUG` counts rules, profiles, EXE candidates, bytes hashed and distinct products found or affected. `DONE` counts files removed, review items, skips, failures and elapsed milliseconds.
 
-SYSTEM scans for EXEs in each registered profile’s local Desktop, Documents, Downloads, Music, Pictures and Videos folders, including subfolders. Other runs check top-level Downloads. Both check listed AppData locations. Only Authenticode rules also check their listed paths in Program Files and Program Files (x86).
+SYSTEM scans for EXEs in each registered profile’s local Desktop, Documents, Downloads, Music, Pictures and Videos folders, including subfolders. Other runs check top-level Downloads. Both check listed AppData locations. In Program Files and Program Files (x86), the scanner checks explicit EXE markers and Authenticode filenames for inventory only. These observations cannot queue files for deletion. A separately reviewed machine MSI uninstall has its own identity checks.
 
 SYSTEM uses the loaded HKU hive when available. Otherwise it reads only the installed-app names and publishers in the native and WOW6432Node Uninstall branches of the local profile’s NTUSER.DAT. It never mounts the hive or runs commands from it. Missing, inaccessible, inconsistent and over-limit hives are logged. Profile file scanning continues. Offline checks are bounded to 32 MiB of cell data and 120,000 cell reads per pass.
 

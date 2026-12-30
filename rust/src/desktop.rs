@@ -25,6 +25,24 @@ fn skip(report: &mut Report, path: impl std::fmt::Display, reason: impl std::fmt
     report.skipped += 1;
 }
 
+// Only record bounded display metadata. Never use a registration as a scan
+// root, read arbitrary uninstall commands here or treat a product code as proof.
+fn field(value: &str) -> String {
+    let mut chars = value.chars();
+    let mut out: String = chars
+        .by_ref()
+        .take(320)
+        .map(|c| if c.is_control() || c == '|' { ' ' } else { c })
+        .collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    if out.trim().is_empty() {
+        return "<unavailable>".into();
+    }
+    out
+}
+
 fn registrations(
     parent: &RegKey,
     hive: &str,
@@ -93,6 +111,25 @@ fn registrations(
                     report
                         .notes
                         .push("WPS | registration retained | full uninstall unconfirmed; see WPS OWNER and UNINSTALL diagnostics".into());
+                }
+                if !office {
+                    let version = key
+                        .get_value::<String, _>("DisplayVersion")
+                        .unwrap_or_default();
+                    let location = key
+                        .get_value::<String, _>("InstallLocation")
+                        .unwrap_or_default();
+                    let code = if key.get_value::<u32, _>("WindowsInstaller").ok() == Some(1)
+                        && crate::library::product_code(&subkey)
+                    {
+                        &subkey
+                    } else {
+                        "<unconfirmed>"
+                    };
+                    report.notes.push(format!(
+                        "REGISTRATION | {} | {hive} {bits}-bit | name={} | publisher={} | version={} | location={} | msi_code={code}",
+                        hit.product_id, field(&name), field(&publisher), field(&version), field(&location)
+                    ));
                 }
                 report.hits.push(hit);
             }
@@ -249,6 +286,12 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool)
                 if let Some(hit) = index.installed(&name, &publisher, false)
                     && !report.hits.iter().any(|h| h.product_id == hit.product_id)
                 {
+                    report.notes.push(format!(
+                        "REGISTRATION | {} | offline | name={} | publisher={}",
+                        hit.product_id,
+                        field(&name),
+                        field(&publisher)
+                    ));
                     report.hits.push(hit);
                 }
             }
@@ -513,7 +556,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
     );
     if let Some(profiles) = profiles {
         crate::alerts::report(&mut log, &catalog.detections)?;
-        report.scope = "machine registrations and signed applications".into();
+        report.scope = "machine registrations and Program Files inventory".into();
         log.process(&[report], workers)?;
         if wps {
             crate::wps::uninstall(&mut log, &machine_roots, &index)?;

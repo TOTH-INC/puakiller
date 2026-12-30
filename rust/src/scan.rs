@@ -420,8 +420,12 @@ fn read_binary(f: &mut File, size: u64, need_hash: bool) -> io::Result<Option<(H
 
 #[derive(Clone, Debug)]
 enum Evidence {
-    Installed(NameMatch),
-    Advisory,
+    Installed(NameMatch, &'static str),
+    Marker {
+        reason: &'static str,
+        hash: Option<String>,
+        bytes: u64,
+    },
     Authenticode {
         publisher: String,
         hash: String,
@@ -476,7 +480,15 @@ impl Hit {
             product_id: rule.id.clone(),
             label: rule.label.clone(),
             path: PathBuf::new(),
-            evidence: Evidence::Installed(kind),
+            evidence: Evidence::Installed(
+                kind,
+                match rule.id.as_str() {
+                    "wps-office" => "see WPS policy",
+                    crate::library::INVENTORY_ID => "inventory only",
+                    _ if rule.hashes.is_empty() => "detection rule without file hashes",
+                    _ => "requires a separate approved file match",
+                },
+            ),
         }
     }
     #[cfg(test)]
@@ -487,6 +499,15 @@ impl Hit {
     pub fn installed(label: &str) -> Self {
         Self::registered(rules().iter().find(|r| r.label == label).unwrap())
     }
+    pub(crate) fn review_context(&self, has_candidate: bool) -> String {
+        match self.evidence {
+            Evidence::Installed(_, policy) => {
+                format!("registration only | {policy} | file_candidate_in_scope={has_candidate}")
+            }
+            _ => self.path().display().to_string(),
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -496,17 +517,27 @@ impl Hit {
                 return format!("Authenticode verified | publisher={publisher} | SHA256={hash}")
                     .into();
             }
-            Evidence::Installed(NameMatch::Exact)
+            Evidence::Installed(NameMatch::Exact, _)
                 if self.product_id == crate::library::INVENTORY_ID =>
             {
                 "Inventory only | Installed Apps name | PUA status unconfirmed"
             }
-            Evidence::Installed(NameMatch::Exact) => "Listed in Windows Installed apps",
-            Evidence::Installed(NameMatch::Alias) => "Windows Installed apps | alias",
-            Evidence::Installed(NameMatch::Regex) => "Windows Installed apps | regex",
-            Evidence::Advisory => "App path only, review required",
+            Evidence::Installed(NameMatch::Exact, _) => "Listed in Windows Installed apps",
+            Evidence::Installed(NameMatch::Alias, _) => "Windows Installed apps | alias",
+            Evidence::Installed(NameMatch::Regex, _) => "Windows Installed apps | regex",
+            Evidence::Marker {
+                reason,
+                hash,
+                bytes,
+            } => {
+                return format!(
+                    "EXE marker | {reason} | bytes={bytes} | SHA256={}",
+                    hash.as_deref().unwrap_or("not calculated")
+                )
+                .into();
+            }
             Evidence::ConditionMismatch => "SHA-256 matched but removeIf condition failed",
-            Evidence::UnapprovedHash => "Live indicator only, review required",
+            Evidence::UnapprovedHash => "SHA-256 matched without applicable removal approval",
             Evidence::Leftover(_) => "AppData executable matched SHA-256",
             Evidence::ProfileSetup(..) => {
                 "Profile installer | SHA-256, size and Authenticode verified"
@@ -538,9 +569,17 @@ pub struct Stats {
     pub bytes_hashed: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AppPath {
+    Direct,
+    Marker,
+    ProductRelative,
+    ProgramFiles,
+}
+
 struct Job<'a> {
     path: PathBuf,
-    app: Option<(&'a Rule, &'a str, bool)>,
+    app: Option<(&'a Rule, &'a str, AppPath)>,
 }
 
 type Inspection = io::Result<(Option<Hit>, u64)>;
@@ -560,41 +599,71 @@ fn eligible(rule: &Rule, scope: crate::library::FileScope, bytes: u64) -> bool {
 
 fn inspect(index: &Index<'_>, job: &Job<'_>, wps_home: Option<&Path>) -> Inspection {
     let path = job.path.as_path();
-    if let Some((rule, folder, marker)) = job.app {
+    if let Some((rule, folder, source)) = job.app {
         if rule.authenticode.is_some() {
             return signed_binary(index, rule, path, false, verify_publisher);
         }
-        let hashable = !rule.hashes.is_empty() && filename_matches(rule, path);
-        let digest = binary(path, hashable)?;
-        let mut bytes = 0;
-        let mut evidence = Evidence::Advisory;
-        if let Some((hash, count)) = digest {
-            bytes = count;
-            if index.hashes.contains_key(&hash) {
-                let hex = hex_digest(hash);
-                if rule.hashes.contains(&hex)
-                    && !rule
-                        .cleanup
-                        .as_ref()
-                        .is_some_and(|c| c.installers.iter().any(|i| i.sha256 == hex))
-                {
-                    evidence = if !eligible(rule, crate::library::FileScope::AppData, count) {
-                        Evidence::ConditionMismatch
-                    } else if index.approved(rule, path, &hex, Some(folder)) {
-                        Evidence::Leftover(hex)
-                    } else {
-                        Evidence::UnapprovedHash
-                    };
+        let (mut file, size) = open_binary(path, false)?;
+        let name_ok = filename_matches(rule, path);
+        let machine = source == AppPath::ProgramFiles;
+        let hashable = !machine && !rule.hashes.is_empty() && name_ok;
+        // Bound extra diagnostic hashing. A name match cannot authorize an action.
+        let digest = read_binary(&mut file, size, hashable || size <= 64 * 1024 * 1024)?;
+        let bytes = digest.map_or(0, |(_, n)| n);
+        let matched = digest
+            .filter(|(hash, _)| hashable && index.hashes.contains_key(hash))
+            .map(|(hash, _)| hex_digest(hash))
+            .filter(|hex| rule.hashes.contains(hex));
+        let evidence = if let Some(hex) = matched {
+            if rule
+                .cleanup
+                .as_ref()
+                .is_some_and(|c| c.installers.iter().any(|i| i.sha256 == hex))
+            {
+                if source == AppPath::Direct {
+                    return Ok((None, bytes));
                 }
+                Evidence::Marker {
+                    reason: "installer outside approved setup area",
+                    hash: Some(hex),
+                    bytes: size,
+                }
+            } else if !eligible(rule, crate::library::FileScope::AppData, size) {
+                Evidence::ConditionMismatch
+            } else if index.approved(rule, path, &hex, Some(folder))
+                && (source != AppPath::ProductRelative || index.reviewed.contains(rule))
+            {
+                Evidence::Leftover(hex)
+            } else {
+                Evidence::UnapprovedHash
             }
-        }
-        let hit = (marker || !matches!(evidence, Evidence::Advisory)).then(|| Hit {
-            product_id: rule.id.clone(),
-            label: rule.label.clone(),
-            path: path.to_owned(),
-            evidence,
-        });
-        return Ok((hit, bytes));
+        } else if source == AppPath::Direct {
+            return Ok((None, bytes));
+        } else {
+            let reason = if machine {
+                "Program Files marker is inventory only"
+            } else if rule.hashes.is_empty() {
+                "rule has no file hashes"
+            } else if !name_ok {
+                "filename restriction"
+            } else {
+                "SHA-256 absent from product rule"
+            };
+            Evidence::Marker {
+                reason,
+                hash: digest.map(|(hash, _)| hex_digest(hash)),
+                bytes: size,
+            }
+        };
+        return Ok((
+            Some(Hit {
+                product_id: rule.id.clone(),
+                label: rule.label.clone(),
+                path: path.to_owned(),
+                evidence,
+            }),
+            bytes,
+        ));
     }
     if let Some(home) = wps_home {
         return download(index, path, home, verify_publisher);
@@ -709,19 +778,30 @@ pub fn folders_with_stats(index: &Index<'_>, roots: &[PathBuf], workers: usize) 
     })
 }
 
-// Machine-wide roots are reserved for exact signer detections. Ordinary
-// AppData hash rules must never gain scope in Program Files.
+// Exact markers and signer checks only. Program Files never emits deletion jobs.
 pub fn program_files(index: &Index<'_>, roots: &[PathBuf], workers: usize) -> Results {
     discover(index, workers, None, |submit| {
         visit_folders(index, roots, true, submit)
     })
 }
 
-// Only the rule's AppData subfolders and explicit marker paths are in scope.
+// Some legacy markers already include the product directory. Preserve the
+// literal nested layout and also check Product/Application/File.exe once.
+// Never drop a vendor prefix or search arbitrary subdirectories.
+fn relative_application<'a>(folder: &str, marker: &'a str) -> Option<&'a str> {
+    let (product, relative) = marker.split_once('/')?;
+    let (application, file) = relative.split_once('/')?;
+    (folder.rsplit('/').next()?.eq_ignore_ascii_case(product)
+        && application.eq_ignore_ascii_case("Application")
+        && !file.contains('/')
+        && !file.is_empty())
+    .then_some(relative)
+}
+
 fn visit_folders<'a>(
     index: &Index<'a>,
     roots: &[PathBuf],
-    signed_only: bool,
+    machine: bool,
     submit: &mut dyn FnMut(Job<'a>),
 ) -> Vec<String> {
     let mut notes = Vec::new();
@@ -731,7 +811,7 @@ fn visit_folders<'a>(
             continue;
         }
         for r in index.active {
-            if signed_only && r.authenticode.is_none() {
+            if machine && r.authenticode.is_none() && r.markers.is_empty() {
                 continue;
             }
             if r.markers.is_empty() && r.hashes.is_empty() && r.authenticode.is_none() {
@@ -756,12 +836,19 @@ fn visit_folders<'a>(
                     continue;
                 }
                 let mut markers = HashSet::new();
-                for name in r
+                let literal = r
                     .markers
                     .iter()
                     .chain(r.authenticode.iter().map(|a| &a.filename))
-                {
+                    .map(|m| (m.as_str(), AppPath::Marker));
+                let relative = r.markers.iter().filter_map(|m| {
+                    relative_application(folder, m).map(|name| (name, AppPath::ProductRelative))
+                });
+                for (name, source) in literal.chain(relative) {
                     let path = dir.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+                    if !markers.insert(path.as_os_str().to_ascii_lowercase()) {
+                        continue;
+                    }
                     match fs::symlink_metadata(&path) {
                         Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                         Err(e) => {
@@ -774,17 +861,24 @@ fn visit_folders<'a>(
                         }
                         _ => {}
                     }
-                    markers.insert(path.as_os_str().to_ascii_lowercase());
                     if let Err(e) = check_path(&path) {
                         notes.push(skip(&path, e));
                         continue;
                     }
                     submit(Job {
                         path,
-                        app: Some((r, folder, true)),
+                        app: Some((
+                            r,
+                            folder,
+                            if machine {
+                                AppPath::ProgramFiles
+                            } else {
+                                source
+                            },
+                        )),
                     });
                 }
-                if r.hashes.is_empty() {
+                if machine || r.hashes.is_empty() {
                     continue;
                 }
                 let entries = match fs::read_dir(&dir) {
@@ -816,7 +910,7 @@ fn visit_folders<'a>(
                             } else if m.is_file() {
                                 submit(Job {
                                     path,
-                                    app: Some((r, folder, false)),
+                                    app: Some((r, folder, AppPath::Direct)),
                                 });
                             }
                         }
@@ -1502,6 +1596,126 @@ mod tests {
         bytes
     }
     #[test]
+    fn registration_context_never_creates_a_file_action() {
+        let active = rules();
+        let index = Index::new(&active);
+        for r in &active {
+            let hit = Hit::registered(r);
+            let detail = hit.review_context(false);
+            assert!(detail.contains("file_candidate_in_scope=false"));
+            assert!(hit.candidate().is_none());
+        }
+        let web = index.registration("Web Companion").unwrap();
+        assert!(
+            web.review_context(true)
+                .contains("separate approved file match")
+        );
+        assert!(web.candidate().is_none());
+        assert!(
+            index
+                .registration("Wave Browser")
+                .unwrap()
+                .review_context(false)
+                .contains("without file hashes")
+        );
+    }
+
+    #[test]
+    fn qualified_application_marker_stays_within_its_reviewed_product() {
+        let root = fixture("qualified-marker");
+        let roots = std::slice::from_ref(&root);
+        let mut rule = rules()
+            .into_iter()
+            .find(|r| r.id == "web-companion")
+            .unwrap();
+        let bytes = fake_pe();
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        rule.hashes = vec![hash.clone()];
+        let path = root.join("Lavasoft/Web Companion/Application/WebCompanion.exe");
+        let nested = root.join("Web Companion/Web Companion/Application/WebCompanion.exe");
+        let unrelated = root.join("Web Companion/Other/WebCompanion.exe");
+        for file in [&path, &nested, &unrelated] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, &bytes).unwrap();
+        }
+        let active = std::slice::from_ref(&rule);
+        let reviewed = Index::fixture(active);
+        let (hits, notes, stats) = folders_with_stats(&reviewed, roots, 2);
+        assert!(notes.is_empty());
+        assert_eq!((stats.files, hits.len()), (2, 2));
+        for file in [&path, &nested] {
+            assert!(
+                hits.iter()
+                    .any(|h| h.candidate() == Some((file.as_path(), hash.as_str())))
+            );
+        }
+        let (inventory, notes, _) = program_files(&reviewed, roots, 2);
+        assert!(notes.is_empty());
+        assert_eq!(inventory.len(), 2);
+        assert!(
+            inventory
+                .iter()
+                .all(|h| h.candidate().is_none() && h.kind().contains(&hash))
+        );
+        let mut prior = rule.clone();
+        prior.markers.clear();
+        for approvals in [vec![], vec![prior]] {
+            let index = Index::build(active, approvals);
+            let hits = folders(&index, roots).0;
+            assert!(
+                hits.iter()
+                    .find(|h| h.path() == path)
+                    .unwrap()
+                    .candidate()
+                    .is_none()
+            );
+        }
+        let mut explicit = rule.clone();
+        explicit.markers.push("Application/WebCompanion.exe".into());
+        let index = Index::fixture(std::slice::from_ref(&explicit));
+        assert_eq!(folders_with_stats(&index, roots, 1).2.files, 2);
+        fs::write(&path, [bytes, vec![1]].concat()).unwrap();
+        let hits = folders(&reviewed, roots).0;
+        let unknown = hits.iter().find(|h| h.path() == path).unwrap();
+        assert!(unknown.candidate().is_none());
+        assert!(unknown.kind().contains("absent from product rule"));
+        assert!(
+            unknown
+                .kind()
+                .contains(&file_digest(File::open(&path).unwrap()).unwrap())
+        );
+        assert!(relative_application("Vendor", "Other/Application/App.exe").is_none());
+        assert!(relative_application("Product", "Product/Data/App.exe").is_none());
+        assert!(relative_application("Product", "Product/Application/Sub/App.exe").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn all_reviewed_plain_hashes_require_approval_and_correct_filename() {
+        let active = rules();
+        let index = Index::new(&active);
+        let fallback = Index::build(&active, vec![]);
+        for rule in &index.reviewed {
+            if rule.cleanup.is_some() || rule.remove_if.is_some() {
+                continue;
+            }
+            let path = Path::new(rule.hash_filename.as_deref().unwrap_or("setup.exe"));
+            for hex in &rule.hashes {
+                let digest = parse_hash(hex);
+                let hit = installer_hash(&index, path, digest, 68).unwrap();
+                assert_eq!(hit.product_id, rule.id);
+                assert_eq!(hit.candidate(), Some((path, hex.as_str())));
+                assert!(
+                    installer_hash(&fallback, path, digest, 68)
+                        .unwrap()
+                        .candidate()
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn catalog_is_bounded() {
         let rules = rules();
         assert!((1..=512).contains(&rules.len()));
@@ -1724,8 +1938,10 @@ mod tests {
         fs::create_dir(root.join("OB")).unwrap();
         fs::write(root.join("OB/OneBrowser.exe"), fake_pe()).unwrap();
         let (hits, notes, stats) = program_files(&index, std::slice::from_ref(&root), 2);
-        assert!(hits.is_empty());
-        assert_eq!(stats.files, 2);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].candidate().is_none());
+        assert!(hits[0].kind().contains("Program Files"));
+        assert_eq!(stats.files, 3);
         assert_eq!(notes.len(), 2);
         assert!(notes.iter().all(|note| note.contains("Authenticode")));
         let (hits, notes, stats) = folders_with_stats(&index, std::slice::from_ref(&root), 1);
