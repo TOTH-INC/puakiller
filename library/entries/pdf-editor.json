@@ -7,5 +7,9 @@
   "folders": [
     "PDFEditor"
   ],
-  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L219"
+  "hashes": [
+    "2e224a7a7bc6e85f8d16ae4258ee5f88a5bcc104148c0612250e6c2faf37a187"
+  ],
+  "hashFilename": "PDFEditor.exe",
+  "source": "https://expel.com/blog/you-dont-find-manualfinder-manualfinder-finds-you/"
 }

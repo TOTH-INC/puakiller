@@ -6,7 +6,16 @@
     "WaveBrowser"
   ],
   "folders": [
-    "Wave Browser"
+    "WaveBrowser",
+    "Wavesor Software/WaveBrowser"
   ],
-  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-wave"
+  "markers": [
+    "wavebrowser.exe",
+    "Application/wavebrowser.exe"
+  ],
+  "hashes": [
+    "76443abc7b21d4f473eec95965686a7fd63cdcd15b9fab91f6f155edd73b7173"
+  ],
+  "hashFilename": "wavebrowser.exe",
+  "source": "https://tria.ge/241027-dgby8stfjl/behavioral1"
 }

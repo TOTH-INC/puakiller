@@ -37,19 +37,34 @@ pub fn approvals() -> Vec<crate::library::Rule> {
     });
     trusted
 }
-fn status(name: &str, lib: &Library, bytes: &[u8]) -> String {
+// Match the catalog emitted by build.rs, including its trailing newline.
+// Reissuing a signed envelope changes its sequence and digest even when the
+// actual rules have not changed. The entries version stays comparable across
+// editions. This diagnostic identifier is never used for trust decisions.
+pub(crate) fn debug(
+    edition: crate::Edition,
+    lib: &Library,
+    status: &str,
+    approved: usize,
+) -> String {
+    let exe = match edition {
+        crate::Edition::Offline => "PUAKILLER-L",
+        #[cfg(feature = "online")]
+        crate::Edition::Online => "PUAKILLER-O",
+    };
+    let mut bytes = serde_json::to_vec(lib).expect("serializable validated catalog");
+    bytes.push(b'\n');
     let digest = format!("{:x}", Sha256::digest(bytes));
     format!(
-        "{name} | {} rules | {} alert rules | sha256={}",
+        "DEBUG | exe={exe} | version={} | entries_version={} | {status} | rules={} | alert_rules={} | approved={approved}",
+        env!("PUA_RELEASE"),
+        &digest[..12],
         lib.entries.len(),
-        lib.detections.len(),
-        &digest[..12]
+        lib.detections.len()
     )
 }
 pub fn local() -> (Library, String) {
-    let lib = embedded();
-    let msg = status("Offline | embedded library", &lib, BUILTIN);
-    (lib, msg)
+    (embedded(), "Offline | embedded library".into())
 }
 #[cfg(feature = "online")]
 pub const MAX_ENVELOPE: usize = 1024 * 1024;
@@ -182,11 +197,8 @@ mod signed {
             return Err("replay or checkpoint unavailable");
         }
         let message = format!(
-            "GitHub | live library | Ed25519 verified | sequence={} | {} rules | {} alert rules | {} approved | sha256={}",
+            "GitHub | live library | Ed25519 verified | format=v7 | sequence={} | sha256={}",
             p.sequence,
-            lib.entries.len(),
-            lib.detections.len(),
-            approved.len(),
             &digest[..12]
         );
         Ok((lib, approved, message))
@@ -209,13 +221,8 @@ mod signed {
         match result {
             Ok(snapshot) => snapshot,
             Err(reason) => {
-                let lib = embedded();
-                let msg = status(
-                    &format!("GitHub | {reason} | embedded fallback | detection only"),
-                    &lib,
-                    BUILTIN,
-                );
-                (lib, Vec::new(), msg)
+                let msg = format!("GitHub | {reason} | embedded fallback | detection only");
+                (embedded(), Vec::new(), msg)
             }
         }
     }
@@ -251,6 +258,15 @@ mod tests {
     fn offline_catalog_has_reviewed_rules() {
         let (local, msg) = local();
         assert!(msg.starts_with("Offline"));
+        let line = debug(crate::Edition::Offline, &local, &msg, approvals().len());
+        let digest = format!("{:x}", Sha256::digest(BUILTIN));
+        assert!(line.starts_with(&format!(
+            "DEBUG | exe=PUAKILLER-L | version={} | entries_version={} | Offline",
+            env!("PUA_RELEASE"),
+            &digest[..12]
+        )));
+        assert!(!line.contains("sequence="));
+        assert!(line.ends_with(&format!("approved={}", approvals().len())));
         assert!(
             crate::scan::Index::new(&local.entries)
                 .registered("OneBrowser")
@@ -314,6 +330,38 @@ mod signed_tests {
         let (lib, approvals, msg) = signed::select(Some(raw), &public(), Some(NOW), |_, _| true);
         assert!(approvals.is_empty());
         (lib, msg)
+    }
+    #[test]
+    fn debug_distinguishes_the_online_exe_snapshot_and_loaded_rules() {
+        let line = |p: &Value| {
+            let (lib, approved, status) =
+                signed::select(Some(wrap(&p.to_string())), &public(), Some(NOW), |_, _| {
+                    true
+                });
+            debug(crate::Edition::Online, &lib, &status, approved.len())
+        };
+        let mut p = payload(&serde_json::to_value(embedded()).unwrap());
+        let first = line(&p);
+        let digest = format!("{:x}", Sha256::digest(BUILTIN));
+        let prefix = format!(
+            "DEBUG | exe=PUAKILLER-O | version={} | entries_version={} | GitHub",
+            env!("PUA_RELEASE"),
+            &digest[..12]
+        );
+        assert!(first.starts_with(&prefix));
+        assert!(first.contains("format=v7 | sequence=42 | sha256="));
+        assert!(first.ends_with("approved=0"));
+        p["sequence"] = json!(43);
+        let renewed = line(&p);
+        assert!(renewed.starts_with(&prefix) && renewed.contains("sequence=43"));
+        p["catalog"] = sample();
+        assert!(!line(&p).starts_with(&prefix));
+        p["expires"] = json!(NOW);
+        let fallback = line(&p);
+        assert!(fallback.starts_with(&prefix));
+        assert!(fallback.contains("embedded fallback | detection only"));
+        assert!(fallback.ends_with("approved=0"));
+        assert!(!fallback.contains("sequence="));
     }
     #[test]
     fn signed_catalog_can_add_a_signer_but_cannot_approve_it_for_deletion() {
@@ -628,10 +676,13 @@ mod signed_tests {
     fn production_snapshot_without_scanning() {
         let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to signed-v7.json");
         let raw = std::fs::read(path).unwrap();
-        let (_, _, msg) = online(Some(raw), |sequence, digest| {
+        let (lib, approved, msg) = online(Some(raw), |sequence, digest| {
             sequence > 0 && digest.len() == 64
         });
-        println!("{msg}");
+        println!(
+            "{}",
+            debug(crate::Edition::Online, &lib, &msg, approved.len())
+        );
         assert!(msg.contains("Ed25519 verified"));
     }
 }

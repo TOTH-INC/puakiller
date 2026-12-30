@@ -52,6 +52,9 @@ fn registrations(
     custom_wps: bool,
 ) {
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    // A Program Files marker may already be in the report. It must not
+    // hide the publisher, display version or MSI identity from this hive.
+    let mut registered = HashSet::new();
     for (view, bits) in [(KEY_WOW64_32KEY, 32), (KEY_WOW64_64KEY, 64)] {
         let path = format!(r"{hive}\{UNINSTALL} ({bits}-bit)");
         let reg = parent.open_subkey_with_flags(UNINSTALL, KEY_READ | view);
@@ -99,7 +102,7 @@ fn registrations(
                 // The vendor uninstall path logs its own results.
                 continue;
             }
-            if !report.hits.iter().any(|h| h.label == hit.label) {
+            if registered.insert(hit.product_id.clone()) {
                 if office
                     && custom_wps
                     && let Some(home) = &report.home
@@ -127,8 +130,9 @@ fn registrations(
                         "<unconfirmed>"
                     };
                     report.notes.push(format!(
-                        "REGISTRATION | {} | {hive} {bits}-bit | name={} | publisher={} | version={} | location={} | msi_code={code}",
-                        hit.product_id, field(&name), field(&publisher), field(&version), field(&location)
+                        "REGISTRATION | {} | {hive} {bits}-bit | name={} | publisher={} | version={} | location={} | msi_code={code} | {}",
+                        hit.product_id, field(&name), field(&publisher), field(&version), field(&location),
+                        index.registration_policy(&hit.product_id)
                     ));
                 }
                 report.hits.push(hit);
@@ -200,7 +204,6 @@ fn scan_installers(
     // Missing optional desktop folders are normal for a new or signed-out
     // profile. The scanner rechecks each existing path before enumeration.
     if std::fs::symlink_metadata(dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-        report.notes.push(format!("ABSENT | {}", dir.display()));
         return;
     }
     let result = match wps_home {
@@ -278,19 +281,16 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool)
             wps,
         ),
         Ok(crate::hive::Profile::Offline(records)) => {
-            report.notes.push(format!(
-                "REGISTRY | offline NTUSER.DAT | {} registrations",
-                records.len()
-            ));
             for (name, publisher) in records {
                 if let Some(hit) = index.installed(&name, &publisher, false)
                     && !report.hits.iter().any(|h| h.product_id == hit.product_id)
                 {
                     report.notes.push(format!(
-                        "REGISTRATION | {} | offline | name={} | publisher={}",
+                        "REGISTRATION | {} | offline NTUSER.DAT | name={} | publisher={} | {}",
                         hit.product_id,
                         field(&name),
-                        field(&publisher)
+                        field(&publisher),
+                        index.registration_policy(&hit.product_id)
                     ));
                     report.hits.push(hit);
                 }
@@ -397,9 +397,6 @@ fn all_profiles(
     // The calling thread participates. Split the budget among active profiles
     // so parallel installer hashing can never multiply it by the profile count.
     for batch in homes.chunks(workers) {
-        for (_, home) in batch {
-            log.note(&format!("PROFILE | {}", home.display()))?;
-        }
         if wps {
             for (sid, home) in batch {
                 if let Err(e) = crate::wps::uninstall_profile(&mut log, sid, home, index) {
@@ -483,10 +480,6 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         Run::start(&base)?
     };
     let workers = crate::work::limit();
-    log.note(&format!(
-        "WORKERS | scan_limit={workers} | removal_limit={}",
-        workers.min(2)
-    ))?;
     let profiles = if system {
         Some(registered_profiles().inspect_err(|e| {
             let _ = log.note(&format!("ERROR | ProfileList unavailable | {e}"));
@@ -513,13 +506,18 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
             (catalog, Some(reviewed), status)
         }
     };
-    log.note(&status)?;
     #[cfg(feature = "online")]
     let offline = approvals.is_none();
     let index = match approvals {
         Some(reviewed) => Index::build(&catalog.entries, reviewed),
         None => Index::new(&catalog.entries),
     };
+    log.note(&crate::catalog::debug(
+        edition,
+        &catalog,
+        &status,
+        index.approved_count(),
+    ))?;
     #[cfg(feature = "online")]
     let trusted = checkpoint.get().is_some() || offline;
     #[cfg(not(feature = "online"))]
@@ -607,6 +605,29 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn registration_diagnostics_use_loaded_approvals_and_keep_fields_on_one_line() {
+        let rules = scan::rules();
+        let web = rules.iter().find(|r| r.id == "web-companion").unwrap();
+        let id = web.id.as_str();
+        let index = Index::build(&rules, vec![web.clone()]);
+        assert_eq!(
+            index.registration_policy(id),
+            format!(
+                "approved_hashes={} | machine_msi_rule=false",
+                web.hashes.len()
+            )
+        );
+        assert_eq!(
+            Index::build(&rules, vec![]).registration_policy(id),
+            "approved_hashes=0 | machine_msi_rule=false"
+        );
+        assert_eq!(index.registration_policy("wps-office"), "see WPS policy");
+        assert_eq!(field("Example|Co\r\nLLC"), "Example Co  LLC");
+        assert_eq!(field(" \n"), "<unavailable>");
+        assert_eq!(field(&"a".repeat(321)), format!("{}…", "a".repeat(320)));
+    }
 
     #[test]
     fn default_wps_policy_respects_identity_and_feed_trust() {
@@ -774,14 +795,7 @@ mod tests {
         assert_eq!(report.scan.bytes_hashed, 136);
         assert_eq!(report.notes[0], "SKIPPED | first.exe | test reason");
         assert_eq!(report.notes[1], "SKIPPED | second.exe | test reason");
-        assert_eq!(
-            report
-                .notes
-                .iter()
-                .filter(|n| n.starts_with("ABSENT | "))
-                .count(),
-            6
-        );
+        assert_eq!(report.notes.len(), 2);
         fs::remove_dir(home).unwrap();
     }
 
@@ -824,7 +838,8 @@ mod tests {
             .push(scan::file_digest(fs::File::open(&z).unwrap()).unwrap());
         let run = Run::start(&dir).unwrap();
         let profiles = vec![
-            Ok(("S-1-5-21-0-0-0-1000".into(), a.clone())),
+            // Avoid the default Wine user's live hive in this offline fixture.
+            Ok(("S-1-5-21-0-0-0-9000".into(), a.clone())),
             Ok(("S-1-12-1-0-0-0-1001".into(), b)),
             Ok(("S-1-5-21-0-0-0-1002".into(), a)),
             Ok(("S-1-5-21-0-0-0-1003".into(), dir.join("Gone"))),
@@ -845,7 +860,7 @@ mod tests {
             .path();
         let text = fs::read_to_string(file).unwrap();
         let debug = format!(
-            "DEBUG | active_rules={} | profiles_scanned=3 | files_scanned=7 | bytes_hashed=477",
+            "STATS | active_rules={} | profiles_scanned=3 | files_scanned=7 | bytes_hashed=477",
             rules.len()
         );
         for needle in [

@@ -6,7 +6,11 @@
     "PCAcceleratePro"
   ],
   "folders": [
-    "PC Accelerate Pro"
+    "PC Accelerate Pro",
+    "PCAcceleratePro"
+  ],
+  "markers": [
+    "PCAcceleratePro.exe"
   ],
   "source": "https://www.malwarebytes.com/blog/detections/pup-optional-pcacceleratepro"
 }

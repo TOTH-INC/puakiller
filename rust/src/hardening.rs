@@ -23,16 +23,24 @@ use windows::{
 const ACL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
 use crate::library::WPS_TARGET;
 
-pub(crate) fn protect(home: &Path, relative: &str) -> io::Result<bool> {
+pub(crate) fn protect(
+    home: &Path,
+    relative: &str,
+    pending: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<bool> {
     if !session::system()? {
         return Err(io::Error::other(
             "Directory protection requires LocalSystem",
         ));
     }
-    create_if_absent(home, relative)
+    create_if_absent(home, relative, pending)
 }
 
-fn create_if_absent(home: &Path, relative: &str) -> io::Result<bool> {
+fn create_if_absent(
+    home: &Path,
+    relative: &str,
+    pending: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
     let invalid = || io::Error::other("Invalid AppData protection target");
     let leaf = library::hardening_target(relative).ok_or_else(invalid)?;
     let (scope, name) = relative.rsplit_once('/').ok_or_else(invalid)?;
@@ -82,6 +90,9 @@ fn create_if_absent(home: &Path, relative: &str) -> io::Result<bool> {
         return Err(io::Error::other("Volume lacks persistent ACL support"));
     }
 
+    // Journal the first possible change, including the optional WPS parent.
+    // Missing ancestors and already existing leaves need no pending record.
+    let mut pending = Some(pending);
     if relative == WPS_TARGET {
         // Kingsoft is shared with other products. Only this one intermediate
         // directory may be created, with its normal inherited permissions.
@@ -89,6 +100,9 @@ fn create_if_absent(home: &Path, relative: &str) -> io::Result<bool> {
         let shared = match pin_directory(&parent) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some(record) = pending.take() {
+                    record()?;
+                }
                 match std::fs::create_dir(&parent) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -103,7 +117,18 @@ fn create_if_absent(home: &Path, relative: &str) -> io::Result<bool> {
         pins.push(shared);
     }
 
-    let path = HSTRING::from(parent.join(leaf).as_os_str());
+    // All ancestors are pinned. Never follow or change an existing leaf.
+    // CreateDirectoryW still handles a concurrent creator atomically.
+    let target = parent.join(leaf);
+    match std::fs::symlink_metadata(&target) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    if let Some(record) = pending {
+        record()?;
+    }
+    let path = HSTRING::from(target.as_os_str());
     let mut sd = PSECURITY_DESCRIPTOR::default();
     let result = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -202,7 +227,7 @@ mod tests {
         let local = appdata.join("Local");
         let shared = local.join("Kingsoft");
         let target = shared.join("WPS Office");
-        let attempt = || create_if_absent(&root, WPS_TARGET);
+        let attempt = || create_if_absent(&root, WPS_TARGET, || Ok(()));
         fs::create_dir(&appdata).unwrap();
         assert!(!attempt().unwrap());
         assert!(!local.exists());
@@ -211,7 +236,7 @@ mod tests {
         fs::create_dir(&other).unwrap();
         let inherited = dacl(&other);
         let original_local = dacl(&local);
-        assert!(create_if_absent(&root, "Local/Kingsoft/Other").is_err());
+        assert!(create_if_absent(&root, "Local/Kingsoft/Other", || panic!()).is_err());
         assert!(!shared.exists());
         match std::os::windows::fs::symlink_dir(&other, &shared) {
             Ok(()) => {
@@ -258,15 +283,44 @@ mod tests {
     }
 
     #[test]
+    fn acl_journal_precedes_creation_and_skips_unchanged_paths() {
+        let root = std::env::temp_dir().join(format!("pua-acl-log-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let local = root.join("AppData/Local");
+        for relative in ["Local/OneLaunch", WPS_TARGET] {
+            let target = root.join("AppData").join(relative);
+            assert!(!create_if_absent(&root, relative, || panic!("missing parent")).unwrap());
+            fs::create_dir_all(&local).unwrap();
+            let error = create_if_absent(&root, relative, || Err(io::Error::other("log failed")))
+                .unwrap_err();
+            assert_eq!(error.to_string(), "log failed");
+            assert!(fs::read_dir(&local).unwrap().next().is_none());
+            let mut logged = false;
+            assert!(
+                create_if_absent(&root, relative, || {
+                    assert!(fs::read_dir(&local)?.next().is_none());
+                    logged = true;
+                    Ok(())
+                })
+                .unwrap()
+            );
+            assert!(logged && target.is_dir());
+            assert!(!create_if_absent(&root, relative, || panic!("existing leaf")).unwrap());
+            fs::remove_dir_all(&local).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn only_a_new_leaf_is_protected() {
         let root = std::env::temp_dir().join(format!("pua-hardening-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let appdata = root.join("AppData");
         let parent = appdata.join("Local");
         let target = parent.join("OneLaunch");
-        let attempt = || create_if_absent(&root, "Local/OneLaunch");
+        let attempt = || create_if_absent(&root, "Local/OneLaunch", || Ok(()));
         if !session::system().unwrap() {
-            assert!(protect(&root, "Local/OneLaunch").is_err());
+            assert!(protect(&root, "Local/OneLaunch", &mut || panic!()).is_err());
         }
         assert!(!attempt().unwrap());
         assert!(!appdata.exists());
@@ -291,7 +345,7 @@ mod tests {
             "Local/OneLaunch:stream",
             "Local/Programs",
         ] {
-            assert!(create_if_absent(&root, invalid).is_err());
+            assert!(create_if_absent(&root, invalid, || panic!()).is_err());
         }
         let pin = pin_directory(&parent).unwrap();
         assert!(fs::rename(&parent, appdata.join("Moved")).is_err());

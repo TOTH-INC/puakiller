@@ -7,5 +7,13 @@
   "folders": [
     "BitCleaner"
   ],
-  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-bitcleaner"
+  "markers": [
+    "BitCleaner.exe",
+    "BitCleaner Tasker.exe"
+  ],
+  "hashes": [
+    "618cb181d6945cee6566612a14f0e8896c889a98554b5b6a3d2e2d0a8a78dbfd"
+  ],
+  "hashFilename": "BitCleaner.exe",
+  "source": "https://any.run/report/618cb181d6945cee6566612a14f0e8896c889a98554b5b6a3d2e2d0a8a78dbfd/df36c315-239a-46bf-b904-2b212cacfc9c"
 }

@@ -14,5 +14,9 @@
     "Application/PulseBrowser.exe",
     "PulseBrowser/Application/PulseBrowser.exe"
   ],
-  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L461"
+  "hashes": [
+    "390d6c1a3af3ec89b3cc14db1d0302ea4e954acfaee6db8fb6b27fb31025cdf8"
+  ],
+  "hashFilename": "pulsebrowser.exe",
+  "source": "https://tria.ge/260320-mc9jdadt7x/behavioral1"
 }

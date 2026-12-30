@@ -10,7 +10,14 @@
   ],
   "markers": [
     "onestart.exe",
+    "OneStart/onestart.exe",
     "OneStart/Application/onestart.exe"
   ],
-  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L237"
+  "hashes": [
+    "db4d49ca1adca1248124c20c0762875cafa8a6ce85a19332b17aff9c5200a291",
+    "430c783801d2e30c314c76f379ed28f98c540f530f309a95c542ae68043d78b1",
+    "8dc7f83a683ecbb1227d9be2f0c3bb5bc5599370b356f2eb289699c3dc0bebf6"
+  ],
+  "hashFilename": "onestart.exe",
+  "source": "https://expel.com/blog/the-history-of-appsuite-the-certs-of-the-baoloader-developer/"
 }

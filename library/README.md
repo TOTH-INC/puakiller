@@ -19,6 +19,8 @@ For supported rules, edit **one JSON file**. Leave `rust/`, the generated catalo
 
 Names only flag apps. For a file removal rule, copy [OneBrowser](entries/one-browser.json), replace every product-specific field and include the exact EXE SHA-256, source and scope. Drop any optional fields you cannot verify. [Schema](schema.json)
 
+The [December 2026 catalog review](catalog-review.md) lists the evidence for each change since sequence 9 and explains which checks still require approval.
+
 ### How a rule goes live
 
 1. A contributor opens a PR. For removal or ACLs, `ZER0Nep` must **Approve** the final commit before merge. Edit it again and it needs another review.
@@ -185,7 +187,7 @@ To propose a new build, include its official download URL and evidence for all t
 2. List up to three real install paths relative to AppData. Use `Local/AppName`, `Local/Programs/AppName` or `Roaming/AppName`. The last folder must appear in `folders` and match the product ID ignoring case, spaces, hyphens and underscores. No wildcards, shared folders or drive letters.
 3. Get `ZER0Nep` to approve the exact final commit before merge. The publisher handles both editions. You do not need to edit a second approval list.
 
-SYSTEM creates **missing folders only** across registered local profiles. Check `ACL CREATED`, `ACL UNCHANGED` or `ACL FAILED` in the log. Existing permissions stay intact. Removing a rule leaves earlier folders in place.
+SYSTEM creates **missing folders only** across registered local profiles. Check `ACL CREATED` and `ACL FAILED` for individual outcomes. From 2.1.17, `ACL DONE` counts unchanged paths together. A directory that appears after `ACL PENDING` still gets a closing `ACL UNCHANGED` line. Existing permissions stay intact. Removing a rule leaves earlier folders in place.
 
 [WPS Office](entries/wps-office.json) is a built-in exception. Its only allowed target is `Local/Kingsoft/WPS Office`. Never block the shared Kingsoft folder. [How protection works](../rust/README.md)
 

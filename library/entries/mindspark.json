@@ -7,10 +7,10 @@
     "MapsGalaxy Internet Explorer Toolbar",
     "DailyWellnessGuide Internet Explorer Toolbar",
     "ProductManualsGuide Internet Explorer Homepage and New Tab",
-    "FromDocToPDF Internet Explorer Homepage and New Tab"
-  ],
-  "folders": [
-    "Mindspark"
+    "FromDocToPDF Internet Explorer Homepage and New Tab",
+    "BabyNameReady Internet Explorer Homepage and New Tab",
+    "Internet Speed Tracker Internet Explorer Homepage and New Tab",
+    "MyFunCards Internet Explorer Homepage and New Tab"
   ],
   "source": "https://www.malwarebytes.com/blog/detections/pup-optional-mindspark"
 }

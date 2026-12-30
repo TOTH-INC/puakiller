@@ -8,5 +8,14 @@
   "folders": [
     "RelevantKnowledge"
   ],
-  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-relevantknowledge"
+  "markers": [
+    "rlvknlg.exe",
+    "rlvknlg32.exe",
+    "rlvknlg64.exe"
+  ],
+  "hashes": [
+    "f961a0e90628fbddcca3190d96cf63f06398c471e8dc5b99c9f128d316e07b00"
+  ],
+  "hashFilename": "rlvknlg.exe",
+  "source": "https://tria.ge/261224-y6xx8aes9t/behavioral1"
 }

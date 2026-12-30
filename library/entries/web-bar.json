@@ -10,5 +10,8 @@
   "folders": [
     "WebBar"
   ],
+  "markers": [
+    "wbsvc.exe"
+  ],
   "source": "https://www.microsoft.com/en-us/wdsi/threats/malware-encyclopedia-description?Name=PUA%3AWin32%2FWebBar"
 }

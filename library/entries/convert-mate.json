@@ -10,5 +10,9 @@
   "markers": [
     "ConvertMate.exe"
   ],
-  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L218"
+  "hashes": [
+    "7744b67501a840ba687c641b01e9924d40a034b02582e0f233174e11a85480d3"
+  ],
+  "hashFilename": "ConvertMate.exe",
+  "source": "https://any.run/report/7744b67501a840ba687c641b01e9924d40a034b02582e0f233174e11a85480d3/865050e5-ab1c-4c8a-9905-14a7da2958ce"
 }

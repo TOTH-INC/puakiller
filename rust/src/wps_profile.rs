@@ -148,10 +148,6 @@ fn discover_suite(
             }
         }
     }
-    report.notes.push(format!(
-        "WPS SCAN | suite={} | mode=verified-editor-fallback",
-        suite.display()
-    ));
     let before = (report.scan.files, report.hits.len(), report.skipped);
     let mut versions = 0;
     let mut missing = 0;
@@ -218,10 +214,13 @@ fn discover_suite(
             }
         }
     }
-    report.notes.push(format!(
-        "WPS SCAN RESULT | {} | versions={versions} | editors_checked={} | verified={} | skipped={} | missing_editors={missing}",
-        suite.display(), report.scan.files - before.0, report.hits.len() - before.1, report.skipped - before.2
-    ));
+    // Reinstall protection itself can leave an empty suite directory.
+    if versions != 0 {
+        report.notes.push(format!(
+            "WPS SCAN RESULT | {} | versions={versions} | editors_checked={} | verified={} | skipped={} | missing_editors={missing}",
+            suite.display(), report.scan.files - before.0, report.hits.len() - before.1, report.skipped - before.2
+        ));
+    }
     Ok(())
 }
 
@@ -281,10 +280,12 @@ pub(crate) fn remaining_versions(home: &Path) -> Vec<String> {
             }
         }
     }
-    notes.push(format!(
-        "VERIFY | WPS known version paths remaining={remaining} | {}",
-        home.display()
-    ));
+    if remaining != 0 {
+        notes.push(format!(
+            "VERIFY | WPS known version paths remaining={remaining} | {}",
+            home.display()
+        ));
+    }
     notes
 }
 
@@ -369,7 +370,11 @@ mod tests {
         let mut r = Report::default();
         inspect(&home, &mut r);
         assert!(r.hits.is_empty() && r.notes.is_empty() && !home.join(SUITE).exists());
-        fs::remove_dir(home).unwrap();
+        fs::create_dir_all(home.join(SUITE)).unwrap();
+        inspect(&home, &mut r);
+        assert!(r.notes.is_empty() && r.hits.is_empty() && r.skipped == 0);
+        assert!(remaining_versions(&home).is_empty());
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -392,11 +397,6 @@ mod tests {
         assert!(notes.iter().any(|n| n.contains("remaining=2")));
         assert!(suite.join(r"12.1.0.29681\office6\remaining.dll").exists());
         fs::remove_dir_all(&home).unwrap();
-        assert!(
-            remaining_versions(&home)
-                .last()
-                .unwrap()
-                .contains("remaining=0")
-        );
+        assert!(remaining_versions(&home).is_empty());
     }
 }

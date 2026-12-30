@@ -487,7 +487,6 @@ fn registered_at(
     if !found && scope == Scope::Owner && owner.is_none() {
         let suite = roots[0].join(r"Kingsoft\WPS Office");
         if !matches!(fs::symlink_metadata(&suite),Err(e) if e.kind()==io::ErrorKind::NotFound) {
-            log.note("WPS | no current-user registration | checking for remaining installations")?;
             let remains = fs::read_dir(suite).map_or(true, |mut entries| {
                 entries.any(|v| v.map_or(true, |e| e.file_name().to_str().is_some_and(version)))
             });
@@ -496,8 +495,6 @@ fn registered_at(
                     "WPS files without a verified uninstall registration",
                 )))?;
             }
-        } else {
-            log.note("WPS | no current-user installation found")?;
         }
     }
     Ok(())
@@ -516,13 +513,9 @@ pub(crate) fn uninstall_profile(
     }
     let root = match RegKey::predef(HKEY_USERS).open_subkey_with_flags(sid, KEY_READ) {
         Ok(root) => root,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            log.note(&format!(
-                "WPS OWNER | {} | hive not loaded; using verified editor cleanup",
-                home.display()
-            ))?;
-            return Ok(());
-        }
+        // Signed-out profiles are normal. The offline registration and
+        // editor checks below the owner pass still report any findings.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
     // Avoid acquiring another account's token unless this hive has a WPS entry.

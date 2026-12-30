@@ -1,0 +1,12 @@
+{
+  "id": "kitchen-canvas-installer",
+  "label": "KitchenCanvas installer",
+  "hashes": [
+    "3c1dbc3f56e91cc79f0014850e773a7f12bbfef06680f08f883b2bf12873eccc"
+  ],
+  "removeIf": {
+    "scope": "installer",
+    "bytes": 7053048
+  },
+  "source": "https://blog.gdatasoftware.com/2026/08/38468-projextor-abusing-electron"
+}

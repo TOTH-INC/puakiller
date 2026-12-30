@@ -7,7 +7,11 @@
     "PC Cleaner v6.2"
   ],
   "folders": [
-    "PC HelpSoft PC Cleaner"
+    "PC Cleaner"
+  ],
+  "markers": [
+    "PCCleaner.exe",
+    "PCCNotifications.exe"
   ],
   "source": "https://www.malwarebytes.com/blog/detections/pup-optional-pchelpsoft"
 }

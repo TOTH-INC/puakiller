@@ -1,0 +1,14 @@
+{
+  "id": "web-companion-services",
+  "label": "Web Companion services",
+  "folders": [
+    "Lavasoft/Web Companion"
+  ],
+  "markers": [
+    "Application/CompanionService.WinService.exe",
+    "Application/Lavasoft.WCAssistant.WinService.exe",
+    "Service/x64/DCIService.exe",
+    "Service/win32/DCIService.exe"
+  ],
+  "source": "https://echotrail.io/insights/package/web-companion/"
+}

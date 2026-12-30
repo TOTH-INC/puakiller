@@ -215,7 +215,13 @@ impl Run {
                 .filter(|h| h.candidate().is_some())
                 .map(|h| h.product_id.as_str())
                 .collect();
+            // The current-user report can include both HKLM and HKCU.
+            // Keep each hive's metadata above, but review the name once.
+            let mut registrations = HashSet::new();
             for hit in &report.hits {
+                if hit.is_registration() && !registrations.insert(hit.product_id.as_str()) {
+                    continue;
+                }
                 self.products_found.insert(hit.product_id.clone());
                 let Some((path, hash)) = hit.candidate() else {
                     totals[owner].review += 1;
@@ -342,6 +348,9 @@ impl Run {
             self.totals.skipped += skipped;
             self.scan.files += report.scan.files;
             self.scan.bytes_hashed += report.scan.bytes_hashed;
+            if removed == 0 && review == 0 && skipped == 0 && failed == 0 {
+                continue;
+            }
             self.note(&format!(
                 "RESULT | {} | removed={removed} | review={review} | skipped={skipped} | failed={failed} \
                  | files_scanned={} | bytes_hashed={}",
@@ -391,7 +400,7 @@ impl Run {
         homes: &[(String, PathBuf)],
         index: &scan::Index<'_>,
         wps: bool,
-        mut protect: impl FnMut(&Path, &str) -> io::Result<bool>,
+        mut protect: impl FnMut(&Path, &str, &mut dyn FnMut() -> io::Result<()>) -> io::Result<bool>,
     ) -> io::Result<()> {
         let mut seen = HashSet::new();
         let paths: Vec<_> = index
@@ -399,6 +408,9 @@ impl Run {
             .chain(wps.then_some(("wps-office", crate::library::WPS_TARGET)))
             .filter(|(_, path)| seen.insert(path.to_ascii_lowercase()))
             .collect();
+        if paths.is_empty() || homes.is_empty() {
+            return Ok(());
+        }
         let (mut created, mut unchanged, mut failed) = (0, 0, 0);
         self.note(&format!(
             "ACL START | profiles={} | approved_paths={}",
@@ -411,17 +423,27 @@ impl Run {
                     .join("AppData")
                     .join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
                 let target = format!("{id} | {}", path.display());
-                self.pending(&format!("ACL PENDING | {target}"))?;
-                match protect(home, relative) {
+                let mut journaled = None;
+                let outcome = protect(home, relative, &mut || {
+                    let result = self.pending(&format!("ACL PENDING | {target}"));
+                    journaled = Some(result.is_ok());
+                    result
+                });
+                match outcome {
+                    // A logging failure must stop the run, not just this path.
+                    Err(e) if journaled == Some(false) => return Err(e),
                     Ok(true) => {
                         created += 1;
                         self.note(&format!("ACL CREATED | {target}"))?;
                     }
                     Ok(false) => {
                         unchanged += 1;
-                        self.note(&format!(
-                            "ACL UNCHANGED | {target} | existing path or missing parent"
-                        ))?;
+                        if journaled == Some(true) {
+                            // Another process created the leaf after the check.
+                            self.note(&format!(
+                                "ACL UNCHANGED | {target} | appeared during creation"
+                            ))?;
+                        }
                     }
                     Err(e) => {
                         failed += 1;
@@ -451,7 +473,7 @@ impl Run {
             failed,
         } = self.totals;
         self.note(&format!(
-            "DEBUG | active_rules={active_rules} | profiles_scanned={profiles_scanned} \
+            "STATS | active_rules={active_rules} | profiles_scanned={profiles_scanned} \
              | files_scanned={} | bytes_hashed={} | products_found={} | products_with_removals={}",
             self.scan.files,
             self.scan.bytes_hashed,
@@ -856,8 +878,9 @@ mod tests {
         ];
         let mut run = Run::start(&root).unwrap();
         let mut calls = HashSet::new();
-        run.enforce_acls(&homes, &index, true, |p, relative| {
+        run.enforce_acls(&homes, &index, true, |p, relative, pending| {
             assert!(calls.insert((p.to_owned(), relative.to_string())));
+            pending()?;
             Ok(true)
         })
         .unwrap();
@@ -889,6 +912,111 @@ mod tests {
     }
 
     #[test]
+    fn both_hives_keep_their_metadata_with_one_review_per_report() {
+        let root = fixture("hive-reviews");
+        let rules = scan::rules();
+        let index = scan::Index::new(&rules);
+        let hit = index.registration("Web Companion").unwrap();
+        let current = Report {
+            scope: "current profile".into(),
+            notes: vec![
+                "REGISTRATION | web-companion | HKLM".into(),
+                "REGISTRATION | web-companion | HKCU".into(),
+            ],
+            hits: vec![hit.clone(), hit.clone()],
+            ..Default::default()
+        };
+        let other = Report {
+            scope: "another profile".into(),
+            hits: vec![hit],
+            ..Default::default()
+        };
+        let mut run = Run::start(&root).unwrap();
+        run.process(&[current, other], 1).unwrap();
+        assert_eq!(run.finish(index.rule_count(), 2, 0).unwrap(), 0);
+        let text = log_of(&root);
+        assert_eq!(text.matches("REGISTRATION | web-companion |").count(), 2);
+        assert_eq!(text.matches("REVIEW ONLY | Web Companion").count(), 2);
+        assert!(text.contains("DONE | removed=0 | review=2 | skipped=0 | failed=0"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn registration_only_run_summarizes_quiet_profiles_and_unchanged_acls() {
+        let root = fixture("compact");
+        let rules = scan::rules();
+        let index = scan::Index::new(&rules);
+        let homes: Vec<_> = (0..13)
+            .map(|n| (n.to_string(), root.join(format!("Profile-{n}"))))
+            .collect();
+        let mut reports: Vec<_> = homes
+            .iter()
+            .map(|(_, home)| Report {
+                scope: home.display().to_string(),
+                ..Default::default()
+            })
+            .collect();
+        // Even a quiet profile contributes to the scan totals.
+        reports[0].scan = scan::Stats {
+            files: 1,
+            bytes_hashed: 68,
+        };
+        reports[1].scan = scan::Stats {
+            files: 9,
+            bytes_hashed: 12_579_980,
+        };
+        reports[1]
+            .hits
+            .push(index.registration("Web Companion").unwrap());
+        let mut run = Run::start(&root).unwrap();
+        run.profiles(&reports, 4, &index).unwrap();
+        let mut checks = 0;
+        run.enforce_acls(&homes, &index, true, |_, _, _| {
+            checks += 1;
+            Ok(false)
+        })
+        .unwrap();
+        assert_eq!(checks, homes.len() * (index.hardening().count() + 1));
+        assert_eq!(run.finish(index.rule_count(), homes.len(), 0).unwrap(), 0);
+        let text = log_of(&root);
+        assert_eq!(text.matches("RESULT |").count(), 1);
+        assert!(text.contains("REVIEW ONLY | Web Companion (Lavasoft)"));
+        assert!(text.contains("registration only | requires a separate approved file match | file_candidate_in_scope=false"));
+        assert!(text.contains("Profile-1") && !text.contains("Profile-0"));
+        assert!(text.contains("profiles_scanned=13 | files_scanned=10 | bytes_hashed=12580048"));
+        assert!(text.contains(&format!(
+            "ACL DONE | created=0 | unchanged={checks} | failed=0"
+        )));
+        assert!(text.contains("DONE | removed=0 | review=1 | skipped=0 | failed=0"));
+        assert!(!text.contains("PENDING |") && !text.contains("ACL UNCHANGED |"));
+        assert!(text.lines().count() <= 8);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_acl_creation_closes_its_pending_record() {
+        let root = fixture("acl-race");
+        let index = scan::Index::build(&[], Vec::new());
+        let mut run = Run::start(&root).unwrap();
+        run.enforce_acls(
+            &[("a".to_owned(), root.clone())],
+            &index,
+            true,
+            |_, _, pending| {
+                pending()?;
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(run.finish(0, 1, 0).unwrap(), 0);
+        let text = log_of(&root);
+        assert!(text.contains("ACL PENDING | wps-office"));
+        assert!(text.contains("ACL UNCHANGED | wps-office"));
+        assert!(text.contains("ACL DONE | created=0 | unchanged=1 | failed=0"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn all_reviewed_acls_run_once_per_profile_even_without_a_removal() {
         let root = fixture("workstation");
         let mut rules = scan::rules();
@@ -907,12 +1035,16 @@ mod tests {
         ];
         let mut run = Run::start(&root).unwrap();
         let mut calls = HashSet::new();
-        run.enforce_acls(&homes, &index, true, |p, relative| {
+        run.enforce_acls(&homes, &index, true, |p, relative, pending| {
             assert!(calls.insert((p.to_owned(), relative.to_string())));
             if p == homes[0].1 && relative == "Local/OneBrowser" {
                 return Err(io::Error::other("denied"));
             }
-            Ok(p == homes[1].1)
+            if p == homes[1].1 {
+                pending()?;
+                return Ok(true);
+            }
+            Ok(false)
         })
         .unwrap();
         assert_eq!(calls.len(), 6);
@@ -927,9 +1059,13 @@ mod tests {
         }
         let text = log_of(&root);
         assert!(text.contains("ACL DONE | created=3 | unchanged=2 | failed=1"));
+        assert_eq!(text.matches("ACL PENDING |").count(), 3);
+        assert_eq!(text.matches("ACL CREATED |").count(), 3);
+        assert!(text.contains("ACL FAILED | one-browser") && text.contains("denied"));
+        assert!(!text.contains("ACL UNCHANGED |"));
         assert!(!text.contains("REMOVED |"));
         let fallback = scan::Index::build(&rules, Vec::new());
-        run.enforce_acls(&homes, &fallback, false, |_, _| panic!("untrusted feed"))
+        run.enforce_acls(&homes, &fallback, false, |_, _, _| panic!("untrusted feed"))
             .unwrap();
         assert_eq!(run.finish(2, 2, 0).unwrap(), 1);
         fs::remove_dir_all(root).unwrap();

@@ -16,9 +16,11 @@ Starting with v2.1.4, [Authenticode rules](../library/entries/pdf-prime.json) ch
 A Windows Installed apps entry can outlive an uninstall. A registration produces a review item even when a separate file for the same product qualifies for removal. Check the same profile for the following log entries.
 
 - `REGISTRATION` gives the matched name and publisher. For live non-WPS records it also shows the reported version, location and MSI code when available. These values are untrusted metadata. The scanner never uses these fields as a generic command or scan root. Protect logs containing account names and paths.
+- `approved_hashes` is the number of approved file digests for that rule in this run. `machine_msi_rule` indicates whether a reviewed machine uninstall policy exists. Neither field confirms an installed copy. Machine and user registrations in a single report keep both sets of details and produce one name review per rule.
 - `file_candidate_in_scope=false` means the same report had no eligible file for that rule. A machine report and each user profile are separate. A value of `true` means a candidate still needs the final file checks. Look for `REMOVED` to confirm deletion and `UNINSTALLED` for a verified uninstall.
 - `EXE marker` gives the observed file, review reason, size and SHA-256 when available. Extra hashing for diagnostic purposes is limited to 64 MiB per file. A new hash needs independent review before it can qualify for removal.
-- `ACL UNCHANGED` describes a directory that already exists or a missing parent. It has no bearing on the removal result.
+- `SHA-256 matched` with `REVIEW ONLY` includes the digest, size and the reason that the file could not be removed. A matching installer does not establish that the installed program is present or has the same hash.
+- `ACL DONE` summarizes directory protection. The unchanged count includes existing paths and missing parents. It does not count detected products or skipped removals.
 
 For a listed folder ending in `Product` and a marker named `Product/Application/App.exe`, discovery checks both the literal nested path and `Application/App.exe` under that folder. Each path is checked once per rule and folder. The additional AppData path requires exact approval of the entire rule and a matching hash. Other subdirectories remain outside this check.
 
@@ -69,7 +71,21 @@ Look for `UNINSTALLED`, `UNINSTALL FAILED` and `ACL DONE` in the log. Contribute
 
 Debug output is on by default. Launch without arguments for normal cleanup. Both EXEs use an existing console or redirected output and write a local log. Logs may contain usernames in paths.
 
-`DEBUG` counts rules, profiles, EXE candidates, bytes hashed and distinct products found or affected. `DONE` counts files removed, review items, skips, failures and elapsed milliseconds.
+### Identifying the executable and rules
+
+From 2.1.17, one `DEBUG` line identifies the running executable and the catalog it actually loaded. For example, an online build using the original sequence 9 prints this line.
+
+```text
+DEBUG | exe=PUAKILLER-O | version=2.1.17 | entries_version=5c89608e4673 | GitHub | live library | Ed25519 verified | format=v7 | sequence=9 | sha256=1eeb0c002155 | rules=36 | alert_rules=0 | approved=14
+```
+
+- `version` is the EXE build. `entries_version` is the first 12 hex digits of SHA-256 over the loaded rules in the Rust catalog format, including the final newline. Compare this with the start of the corresponding `catalog.json` checksum. It stays the same when identical rules are reissued.
+- `format`, `sequence` and `sha256` identify a verified online feed, its revision and the first 12 hex digits of the signed payload digest. A new feed may change approvals without changing the entries. The short digests are for diagnostics only.
+- Offline runs use the embedded rules and approvals. An online fallback records the reason, the embedded entries version and `approved=0`. Neither case invents a feed sequence. `approved` counts rules eligible for hash-based actions. WPS has a separate policy.
+
+`RESULT` appears for profiles or machine scans with findings, skips, removals or failures. `STATS` includes quiet profiles, EXE candidates, bytes hashed and distinct rule IDs found or affected. `DONE` counts files removed, review items, skips, failures and elapsed milliseconds.
+
+Routine missing optional folders, empty WPS searches and per-path unchanged ACL records are omitted. The log still records errors, WPS findings, pending changes and their outcomes. A quiet profile still contributes to `PROFILES` and `STATS`.
 
 SYSTEM scans for EXEs in each registered profile’s local Desktop, Documents, Downloads, Music, Pictures and Videos folders, including subfolders. Other runs check top-level Downloads. Both check listed AppData locations. In Program Files and Program Files (x86), the scanner checks explicit EXE markers and Authenticode filenames for inventory only. These observations cannot queue files for deletion. A separately reviewed machine MSI uninstall has its own identity checks.
 
@@ -88,7 +104,7 @@ From the repo root, set `PUA_RELEASE` below to the version without the `v`.
 docker build -t pua-builder:1.100.1 rust/build
 mkdir -p rust/.cargo-cache rust/target
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust pua-builder:1.100.1 cargo fetch --locked
-docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.8 pua-builder:1.100.1 python3 build/release.py
+docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.17 pua-builder:1.100.1 python3 build/release.py
 (cd rust/target/bundle && sha256sum -c SHA256SUMS.txt)
 ```
 

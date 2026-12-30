@@ -37,6 +37,26 @@ impl<'a> Index<'a> {
     pub fn rule_count(&self) -> usize {
         self.active.len()
     }
+    #[cfg(windows)]
+    pub(crate) fn approved_count(&self) -> usize {
+        self.reviewed.len()
+    }
+    #[cfg(windows)]
+    pub(crate) fn registration_policy(&self, id: &str) -> String {
+        if id == "wps-office" {
+            return "see WPS policy".into();
+        }
+        let hashes = self
+            .reviewed
+            .iter()
+            .find(|r| r.id == id)
+            .map_or(0, |r| r.hashes.len());
+        let msi = self
+            .policy(id)
+            .and_then(|r| r.cleanup.as_ref())
+            .is_some_and(|c| c.machine_msi.is_some());
+        format!("approved_hashes={hashes} | machine_msi_rule={msi}")
+    }
     pub(crate) fn build(active: &'a [Rule], reviewed: Vec<Rule>) -> Self {
         let mut names = HashMap::new();
         let mut patterns: HashMap<String, Vec<(usize, regex_lite::Regex)>> = HashMap::new();
@@ -430,8 +450,11 @@ enum Evidence {
         publisher: String,
         hash: String,
     },
-    UnapprovedHash,
-    ConditionMismatch,
+    ReviewHash {
+        reason: &'static str,
+        hash: String,
+        bytes: u64,
+    },
     Leftover(String),
     Installer(String),
     #[cfg(windows)]
@@ -466,6 +489,10 @@ impl Hit {
     #[cfg(windows)]
     pub(crate) fn is_editor(&self) -> bool {
         matches!(self.evidence, Evidence::WpsEditor(_))
+    }
+    #[cfg(windows)]
+    pub(crate) fn is_registration(&self) -> bool {
+        matches!(self.evidence, Evidence::Installed(..))
     }
     #[cfg(windows)]
     pub(crate) fn setup_home(&self) -> Option<&Path> {
@@ -536,8 +563,13 @@ impl Hit {
                 )
                 .into();
             }
-            Evidence::ConditionMismatch => "SHA-256 matched but removeIf condition failed",
-            Evidence::UnapprovedHash => "SHA-256 matched without applicable removal approval",
+            Evidence::ReviewHash {
+                reason,
+                hash,
+                bytes,
+            } => {
+                return format!("SHA-256 matched {reason} | bytes={bytes} | SHA256={hash}").into();
+            }
             Evidence::Leftover(_) => "AppData executable matched SHA-256",
             Evidence::ProfileSetup(..) => {
                 "Profile installer | SHA-256, size and Authenticode verified"
@@ -629,13 +661,21 @@ fn inspect(index: &Index<'_>, job: &Job<'_>, wps_home: Option<&Path>) -> Inspect
                     bytes: size,
                 }
             } else if !eligible(rule, crate::library::FileScope::AppData, size) {
-                Evidence::ConditionMismatch
+                Evidence::ReviewHash {
+                    reason: "but removeIf condition failed",
+                    hash: hex,
+                    bytes: size,
+                }
             } else if index.approved(rule, path, &hex, Some(folder))
                 && (source != AppPath::ProductRelative || index.reviewed.contains(rule))
             {
                 Evidence::Leftover(hex)
             } else {
-                Evidence::UnapprovedHash
+                Evidence::ReviewHash {
+                    reason: "without applicable removal approval",
+                    hash: hex,
+                    bytes: size,
+                }
             }
         } else if source == AppPath::Direct {
             return Ok((None, bytes));
@@ -1086,10 +1126,16 @@ fn installer_hash(index: &Index<'_>, path: &Path, digest: Hash, bytes: u64) -> O
             product_id: rule.id.clone(),
             label: rule.label.clone(),
             path: path.to_owned(),
-            evidence: if matches {
-                Evidence::UnapprovedHash
-            } else {
-                Evidence::ConditionMismatch
+            evidence: Evidence::ReviewHash {
+                reason: if matches {
+                    "without applicable removal approval"
+                } else if rule.cleanup.is_some() {
+                    "but verified setup requirements were not met"
+                } else {
+                    "but removeIf condition failed"
+                },
+                hash: hash.clone(),
+                bytes,
             },
         });
     }
@@ -1600,10 +1646,19 @@ mod tests {
         let active = rules();
         let index = Index::new(&active);
         for r in &active {
-            let hit = Hit::registered(r);
-            let detail = hit.review_context(false);
-            assert!(detail.contains("file_candidate_in_scope=false"));
-            assert!(hit.candidate().is_none());
+            let names = r
+                .registry
+                .as_ref()
+                .map_or(&r.names, |reg| &reg.uninstall_names);
+            for name in names.iter().chain(&r.aliases) {
+                let hit = index.registration(name).unwrap();
+                assert_eq!(hit.product_id, r.id, "shadowed registration {name}");
+                assert!(
+                    hit.review_context(false)
+                        .contains("file_candidate_in_scope=false")
+                );
+                assert!(hit.path().as_os_str().is_empty() && hit.candidate().is_none());
+            }
         }
         let web = index.registration("Web Companion").unwrap();
         assert!(
@@ -1613,11 +1668,89 @@ mod tests {
         assert!(web.candidate().is_none());
         assert!(
             index
-                .registration("Wave Browser")
+                .registration("Mindspark")
                 .unwrap()
                 .review_context(false)
                 .contains("without file hashes")
         );
+    }
+
+    #[test]
+    fn catalog_markers_are_scoped_and_never_approve_unknown_files() {
+        let root = fixture("catalog-markers");
+        let files = [
+            ("bit-cleaner", "BitCleaner/BitCleaner Tasker.exe"),
+            ("epi-browser", "EPISoftware/EpiBrowser/epibrowser.exe"),
+            ("one-start", "OneStart/Application/onestart.exe"),
+            ("one-start-ai", "OneStart.ai/OneStart/onestart.exe"),
+            (
+                "one-start-ai",
+                "OneStart.ai/OneStart/Application/onestart.exe",
+            ),
+            ("open-book", "OpenBook/OpenBook.exe"),
+            ("pc-accelerate-pro", "PCAcceleratePro/PCAcceleratePro.exe"),
+            ("pc-helpsoft-pc-cleaner", "PC Cleaner/PCCleaner.exe"),
+            ("pc-helpsoft-pc-cleaner", "PC Cleaner/PCCNotifications.exe"),
+            (
+                "pulse-browser",
+                "PulseSoftware/PulseBrowser/Application/PulseBrowser.exe",
+            ),
+            ("relevant-knowledge", "RelevantKnowledge/rlvknlg.exe"),
+            ("shift-browser", "Shift/chromium/shift.exe"),
+            ("wave-browser", "WaveBrowser/Application/wavebrowser.exe"),
+            (
+                "wave-browser",
+                "Wavesor Software/WaveBrowser/wavebrowser.exe",
+            ),
+            ("web-bar", "WebBar/wbsvc.exe"),
+            (
+                "web-companion",
+                "Lavasoft/Web Companion/Application/WebCompanion.exe",
+            ),
+            (
+                "web-companion-services",
+                "Lavasoft/Web Companion/Application/CompanionService.WinService.exe",
+            ),
+            (
+                "web-companion-services",
+                "Lavasoft/Web Companion/Application/Lavasoft.WCAssistant.WinService.exe",
+            ),
+            (
+                "web-companion-services",
+                "Lavasoft/Web Companion/Service/x64/DCIService.exe",
+            ),
+            (
+                "web-companion-services",
+                "Lavasoft/Web Companion/Service/win32/DCIService.exe",
+            ),
+        ];
+        let ignored = [
+            "PDFEditor/PDFEditor.exe",
+            "Shift/shift.exe",
+            "Unrelated/Application/WebCompanion.exe",
+            "Web Companion/Service/x64/DCIService.exe",
+        ];
+        for path in files.iter().map(|(_, p)| *p).chain(ignored) {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, fake_pe()).unwrap();
+        }
+        let active = rules();
+        let index = Index::fixture(&active);
+        for scan in [folders_with_stats, program_files] {
+            let (hits, notes, _) = scan(&index, std::slice::from_ref(&root), 2);
+            assert!(notes.is_empty(), "{notes:?}");
+            for (id, path) in files {
+                assert!(
+                    hits.iter()
+                        .any(|h| h.product_id == id && h.path() == root.join(path)),
+                    "{path}"
+                );
+            }
+            assert_eq!(hits.len(), files.len(), "{hits:?}");
+            assert!(hits.iter().all(|h| h.candidate().is_none()));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1716,11 +1849,64 @@ mod tests {
     }
 
     #[test]
+    fn every_catalog_hash_requires_approval_and_obeys_filename_and_size() {
+        let active = rules();
+        let unapproved = Index::build(&active, vec![]);
+        let reviewed = Index::fixture(&active);
+        for rule in &active {
+            let path = Path::new(rule.hash_filename.as_deref().unwrap_or("example.exe"));
+            let bytes = rule
+                .remove_if
+                .as_ref()
+                .map_or(68, |condition| condition.bytes);
+            for hex in &rule.hashes {
+                let digest = parse_hash(hex);
+                let review = installer_hash(&unapproved, path, digest, bytes).unwrap();
+                assert_eq!(review.product_id, rule.id);
+                assert!(review.candidate().is_none());
+                assert!(
+                    review.kind().contains(hex)
+                        && review.kind().contains(&format!("bytes={bytes}"))
+                );
+                let hit = installer_hash(&reviewed, path, digest, bytes).unwrap();
+                assert_eq!(hit.product_id, rule.id);
+                let allowed = rule.cleanup.is_none()
+                    && rule
+                        .remove_if
+                        .as_ref()
+                        .is_none_or(|c| c.scope == crate::library::FileScope::Installer);
+                assert_eq!(hit.candidate(), allowed.then_some((path, hex.as_str())));
+                if rule.hash_filename.is_some() {
+                    assert!(
+                        installer_hash(&reviewed, Path::new("other.exe"), digest, bytes).is_none()
+                    );
+                }
+                if rule.remove_if.is_some() {
+                    assert!(
+                        installer_hash(&reviewed, path, digest, bytes - 1)
+                            .unwrap()
+                            .candidate()
+                            .is_none()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn catalog_is_bounded() {
         let rules = rules();
         assert!((1..=512).contains(&rules.len()));
         for r in &rules {
             assert!(!r.label.is_empty());
+            assert!(
+                r.folders.is_empty()
+                    || !r.markers.is_empty()
+                    || !r.hashes.is_empty()
+                    || r.authenticode.is_some(),
+                "unreachable folder in {}",
+                r.id
+            );
             for p in r.folders.iter().chain(&r.markers) {
                 assert!(
                     Path::new(p)
@@ -1751,13 +1937,17 @@ mod tests {
             ("BitCleaner", "BitCleaner"),
             ("Kasosala", "InstallCore"),
             ("MapsGalaxy Internet Explorer Toolbar", "Mindspark"),
+            (
+                "MyFunCards Internet Explorer Homepage and New Tab",
+                "Mindspark",
+            ),
             ("Web Bar", "WebBar"),
         ] {
             let r = all.registered(alias).unwrap();
             assert_eq!(r.label, label);
-            assert_eq!(Hit::registered(r).product_id, r.id);
-            assert!(r.markers.is_empty());
-            assert!(Hit::installed(&r.label).candidate().is_none());
+            let hit = all.registration(alias).unwrap();
+            assert_eq!(hit.product_id, r.id);
+            assert!(hit.candidate().is_none());
         }
         assert!(!all.registered("InstallCore").unwrap().hashes.is_empty());
         for s in [

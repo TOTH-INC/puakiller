@@ -24,5 +24,9 @@
     "ManualReaderPro.exe",
     "TotalUserManuals.exe"
   ],
-  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L264"
+  "hashes": [
+    "71edb9f9f757616fe62a49f2d5b55441f91618904517337abd9d0725b07c2a51"
+  ],
+  "hashFilename": "ManualFinderApp.exe",
+  "source": "https://expel.com/blog/you-dont-find-manualfinder-manualfinder-finds-you/"
 }
